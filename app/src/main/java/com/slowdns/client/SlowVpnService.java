@@ -47,7 +47,7 @@ public final class SlowVpnService extends VpnService {
     }
 
     record Options(String name, String host, int port, String resolver, String ns,
-                   String key, String user, String password, String fingerprint) {}
+                   String key, String user, String password) {}
 
     static String status() { return status; }
     static boolean active() { return active; }
@@ -110,8 +110,7 @@ public final class SlowVpnService extends VpnService {
                 try {
                     checkRunning();
                     attempt.connect(executable, options.host(), options.port(), options.resolver(),
-                        options.ns(), options.key(), options.user(), options.password(),
-                        options.fingerprint(), SlowVpnService::log);
+                        options.ns(), options.key(), options.user(), options.password(), SlowVpnService::log);
                     checkRunning();
                     if (device == null) {
                         socks = new SocksBridge(() -> {
@@ -207,7 +206,7 @@ public final class SlowVpnService extends VpnService {
         String detail = failure.getMessage();
         if (detail != null) {
             String normalized = detail.toLowerCase(Locale.ROOT);
-            if (normalized.contains("hostkey")) return "SSH host key fingerprint did not match";
+            if (normalized.contains("hostkey")) return "SSH host key negotiation failed";
             if (normalized.contains("auth fail") || normalized.contains("auth cancel")) return "SSH authentication failed";
             if (normalized.contains("algorithm negotiation")) return "SSH algorithm negotiation failed";
             if (detail.startsWith("DNS client") || detail.startsWith("VPN permission")

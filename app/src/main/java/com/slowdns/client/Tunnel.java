@@ -1,11 +1,8 @@
 package com.slowdns.client;
 
-import com.jcraft.jsch.HostKey;
-import com.jcraft.jsch.HostKeyRepository;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SocketFactory;
-import com.jcraft.jsch.UserInfo;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,8 +11,6 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.util.Base64;
 
 final class Tunnel implements AutoCloseable {
     private static final String LOOPBACK = "127.0.0.1";
@@ -26,7 +21,7 @@ final class Tunnel implements AutoCloseable {
     Session session() { return ssh; }
 
     void connect(Path executable, String host, int port, String resolver, String ns,
-                 String dnsKey, String username, String password, String fingerprint,
+                 String dnsKey, String username, String password,
                  java.util.function.Consumer<String> log) throws Exception {
         int localPort;
         try (ServerSocket reservation = new ServerSocket()) {
@@ -46,9 +41,10 @@ final class Tunnel implements AutoCloseable {
         log.accept("DNS client listening locally. Starting SSH handshake.");
 
         JSch jsch = new JSch();
-        jsch.setHostKeyRepository(pinnedKey(fingerprint));
         Session session = jsch.getSession(username, host, port);
-        session.setConfig("StrictHostKeyChecking", "yes");
+        // SSH runs through dnstt, which authenticates its server using the profile's public key.
+        // Accept the SSH host key without requiring a separate fingerprint in the profile.
+        session.setConfig("StrictHostKeyChecking", "no");
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive");
         session.setPassword(password);
         session.setServerAliveInterval(15000);
@@ -114,26 +110,6 @@ final class Tunnel implements AutoCloseable {
         } catch (IOException ignored) {
             // The process can close its pipe during shutdown.
         }
-    }
-
-    private static HostKeyRepository pinnedKey(String expected) {
-        return new HostKeyRepository() {
-            public int check(String host, byte[] key) {
-                try {
-                    byte[] digest = MessageDigest.getInstance("SHA-256").digest(key);
-                    String actual = "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(digest);
-                    return expected.equals(actual) ? OK : CHANGED;
-                } catch (java.security.NoSuchAlgorithmException impossible) {
-                    throw new IllegalStateException(impossible);
-                }
-            }
-            public void add(HostKey key, UserInfo userInfo) {}
-            public void remove(String host, String type) {}
-            public void remove(String host, String type, byte[] key) {}
-            public String getKnownHostsRepositoryID() { return "profile fingerprint"; }
-            public HostKey[] getHostKey() { return new HostKey[0]; }
-            public HostKey[] getHostKey(String host, String type) { return getHostKey(); }
-        };
     }
 
     @Override

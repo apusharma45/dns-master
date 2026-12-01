@@ -33,14 +33,14 @@ public final class MainActivity extends Activity {
     private static final int SELECTED = Color.rgb(223, 237, 230);
 
     private static final String[] TABS = {"Profiles", "Home", "Log"};
-    private static final String[] KEYS = {"name", "host", "port", "dns", "ns", "key", "user", "fingerprint"};
+    private static final String[] KEYS = {"name", "host", "port", "dns", "ns", "key", "user"};
     private static final String[] LABELS = {
         "Profile name", "SSH host", "SSH port", "DNS resolver",
-        "SlowDNS NS", "SlowDNS public key", "SSH username", "SSH host key fingerprint (SHA256)"
+        "SlowDNS NS", "SlowDNS public key", "SSH username"
     };
     private static final String[] DEFAULTS = {
         "SG3", "sg3.vpnjantit.com", "22", "58.145.191.174",
-        "ns-sg3.vpnjantit.com", "", "", ""
+        "ns-sg3.vpnjantit.com", "", ""
     };
 
     private List<String> shownEvents = Collections.emptyList();
@@ -232,12 +232,10 @@ public final class MainActivity extends Activity {
         String ns = value(4);
         String key = value(5);
         String user = value(6);
-        String fingerprint = value(7);
         String password = passwordField.getText().toString();
         if (value(3).isEmpty() || ns.isEmpty() || user.isEmpty() || password.isEmpty()
-            || !key.matches("[0-9a-fA-F]{64}")
-            || !fingerprint.matches("SHA256:[A-Za-z0-9+/]{43}")) {
-            addEvent("Save the resolver, NS, full SlowDNS public key, SSH username and trusted SHA256 fingerprint. Enter the SSH password.");
+            || !key.matches("[0-9a-fA-F]{64}")) {
+            addEvent("Save the resolver, NS, full SlowDNS public key and SSH username. Enter the SSH password.");
             show(PROFILES);
             android.widget.Toast.makeText(this, "Complete the profile fields and enter the password.",
                 android.widget.Toast.LENGTH_LONG).show();
@@ -245,7 +243,7 @@ public final class MainActivity extends Activity {
         }
 
         pendingConsent = new SlowVpnService.Options(value(0), host, port, resolver, ns, key,
-            user, password, fingerprint);
+            user, password);
         Intent consent = VpnService.prepare(this);
         if (consent == null) startVpn();
         else startActivityForResult(consent, VPN_CONSENT);
