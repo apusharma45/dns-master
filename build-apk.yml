@@ -1,0 +1,67 @@
+name: Build SlowDNS APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch dnstt source
+        run: git clone --depth 1 https://www.bamsoftware.com/git/dnstt.git "$RUNNER_TEMP/dnstt"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: '${{ runner.temp }}/dnstt/go.mod'
+          cache: false
+
+      - name: Build ARM64 dnstt client
+        run: bash ./build-dnstt.sh "$RUNNER_TEMP/dnstt"
+
+      - name: Fetch HEV Android library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p app/libs
+          gh release download 2.20.0 --repo heiher/hev-socks5-tunnel \
+            --pattern '*.aar' --output app/libs/hev-socks5-tunnel.aar
+          unzip -l app/libs/hev-socks5-tunnel.aar | awk '
+            $4 == "classes.jar" { java = 1 }
+            $4 == "jni/arm64-v8a/libhev-socks5-tunnel.so" { native = 1 }
+            END { exit !(java && native) }'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Check bundled native components
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | awk '
+            $4 == "lib/arm64-v8a/libdnstt_client.so" { dns = 1 }
+            $4 == "lib/arm64-v8a/libhev-socks5-tunnel.so" { hev = 1 }
+            END { exit !(dns && hev) }'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlowDNS-Android-ARM64-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
