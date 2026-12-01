@@ -178,6 +178,7 @@ public class SocksBridgeTest {
     @Test(timeout = 30000) public void stalledDownloadDoesNotFreezeOtherSshChannels() throws Exception {
         SshServer server = sshServer();
         ExecutorService worker = Executors.newSingleThreadExecutor();
+        java.util.concurrent.atomic.AtomicReference<Socket> producingSocket = new java.util.concurrent.atomic.AtomicReference<>();
         Session ssh = null;
         try (ServerSocket flood = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
              ServerSocket small = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
@@ -188,6 +189,7 @@ public class SocksBridgeTest {
             Session connected = ssh;
             Future<?> producer = worker.submit(() -> {
                 try (Socket socket = flood.accept()) {
+                    producingSocket.set(socket);
                     byte[] bytes = new byte[32768];
                     for (int i = 0; i < 2048; i++) socket.getOutputStream().write(bytes);
                 } catch (java.io.IOException expected) {
@@ -214,8 +216,14 @@ public class SocksBridgeTest {
                 assertTrue(ssh.isConnected());
                 assertTrue(bridge.trafficSummary().contains("stalled flows reset 1"));
             }
+            // Closing the app's SSH channel need not immediately unblock the origin's TCP write.
+            // Own and close the fixture socket explicitly on both Linux and Windows.
+            Socket producing = producingSocket.get();
+            if (producing != null) producing.close();
             producer.get(5, TimeUnit.SECONDS);
         } finally {
+            Socket producing = producingSocket.get();
+            if (producing != null) producing.close();
             if (ssh != null) ssh.disconnect();
             server.stop(true);
             worker.shutdownNow();
