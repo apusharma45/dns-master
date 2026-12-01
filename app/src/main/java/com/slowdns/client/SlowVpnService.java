@@ -6,7 +6,12 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import hev.htproxy.TProxyService;
 
 import java.io.File;
@@ -28,6 +33,7 @@ public final class SlowVpnService extends VpnService {
     private static final int MTU = 1400;
     private static final String IPV4 = "198.18.0.1";
     private static final String IPV6 = "fd7a:115c:a1e0::1";
+    private static final String VPN_DNS = SocksBridge.VPN_DNS;
 
     private static final List<String> events = new ArrayList<>();
     private static volatile String status = "Disconnected";
@@ -37,6 +43,20 @@ public final class SlowVpnService extends VpnService {
     private Thread worker;
     private volatile Tunnel tunnel;
     private volatile boolean stop;
+    private final Object retrySignal = new Object();
+    private long networkVersion;
+
+    private void networkChanged(boolean lost) {
+        synchronized (retrySignal) {
+            networkVersion++;
+            retrySignal.notifyAll();
+        }
+        if (lost && !stop) {
+            log("Underlying network changed; reconnecting the tunnel");
+            Tunnel current = tunnel;
+            if (current != null) new Thread(current::close, "slowdns-network-change").start();
+        }
+    }
 
     static synchronized void queue(Options options) { requested = options; }
     static synchronized void dropRequest() { requested = null; }
@@ -97,14 +117,31 @@ public final class SlowVpnService extends VpnService {
         ParcelFileDescriptor device = null;
         File config = null;
         SocksBridge socks = null;
+        PacketBridge packets = null;
         boolean bridgeStarted = false;
+        PowerManager.WakeLock awake = null;
+        ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+        ConnectivityManager.NetworkCallback networks = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) { networkChanged(false); }
+            @Override public void onLost(Network network) { networkChanged(true); }
+        };
+        boolean watchingNetworks = false;
         try {
+            awake = getSystemService(PowerManager.class).newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "SlowDNS:Vpn");
+            awake.acquire();
+            connectivity.registerNetworkCallback(new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networks);
+            watchingNetworks = true;
             Path executable = new File(getApplicationInfo().nativeLibraryDir,
                 "libdnstt_client.so").toPath();
             if (!Files.isExecutable(executable)) throw new IOException("Bundled DNS client is missing or cannot run");
 
             int delay = 2;
             do {
+                long observedNetwork;
+                synchronized (retrySignal) { observedNetwork = networkVersion; }
                 Tunnel attempt = new Tunnel();
                 tunnel = attempt;
                 try {
@@ -121,22 +158,29 @@ public final class SlowVpnService extends VpnService {
                         device = new Builder().setSession("SlowDNS · " + options.name())
                             .setMtu(MTU).addAddress(IPV4, 24).addAddress(IPV6, 64)
                             .addRoute("0.0.0.0", 0).addRoute("::", 0)
-                            .addDnsServer(SocksBridge.DNS).addDisallowedApplication(getPackageName())
+                            .addDnsServer(VPN_DNS).addDisallowedApplication(getPackageName())
                             .establish();
                         if (device == null) throw new IOException("VPN permission is unavailable");
                         checkRunning();
-                        bridgeStarted = TProxyService.TProxyStartService(config.getAbsolutePath(), device.getFd());
+                        packets = new PacketBridge(device, SlowVpnService::log);
+                        bridgeStarted = TProxyService.TProxyStartService(config.getAbsolutePath(), packets.fd());
                         if (!bridgeStarted) throw new IOException("Packet forwarding engine could not start");
                     }
                     checkRunning();
                     state("Connected");
                     log("VPN connected");
                     long started = android.os.SystemClock.elapsedRealtime();
-                    while (!stop && attempt.isConnected() && TProxyService.TProxyIsRunning()) {
+                    long lastSummary = started;
+                    while (!stop && attempt.isConnected() && packets.isRunning() && TProxyService.TProxyIsRunning()) {
                         TimeUnit.SECONDS.sleep(1);
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - lastSummary >= 30000) {
+                            log(socks.trafficSummary());
+                            lastSummary = now;
+                        }
                     }
                     checkRunning();
-                    if (!TProxyService.TProxyIsRunning()) throw new IOException("Packet forwarding stopped");
+                    if (!packets.isRunning() || !TProxyService.TProxyIsRunning()) throw new IOException("Packet forwarding stopped");
                     if (android.os.SystemClock.elapsedRealtime() - started >= 30000) delay = 2;
                     log("SSH session ended");
                 } catch (Exception failure) {
@@ -152,7 +196,9 @@ public final class SlowVpnService extends VpnService {
                 if (stop) break;
                 state("Reconnecting");
                 log("Retrying in " + delay + " seconds");
-                TimeUnit.SECONDS.sleep(delay);
+                synchronized (retrySignal) {
+                    if (!stop && networkVersion == observedNetwork) retrySignal.wait(delay * 1000L);
+                }
                 delay = Math.min(delay * 2, 30);
             } while (!stop);
         } catch (InterruptedException ignored) {
@@ -160,17 +206,21 @@ public final class SlowVpnService extends VpnService {
         } catch (Exception | LinkageError failure) {
             if (!stop) log(error(failure));
         } finally {
+            if (watchingNetworks) connectivity.unregisterNetworkCallback(networks);
             if (bridgeStarted) TProxyService.TProxyStopService();
+            if (packets != null) packets.close();
             if (socks != null) socks.close();
             if (device != null) {
                 try { device.close(); } catch (IOException ignored) {}
             }
             if (config != null) config.delete();
+            if (awake != null && awake.isHeld()) awake.release();
             log("VPN disconnected");
             new android.os.Handler(getMainLooper()).post(() -> {
                 status = "Disconnected";
                 stopping = false;
                 active = false;
+                worker = null;
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
             });
@@ -183,7 +233,11 @@ public final class SlowVpnService extends VpnService {
             "tunnel:\n  mtu: " + MTU + "\n  ipv4: " + IPV4 + "\n  ipv6: '" + IPV6 + "'\n"
             + "socks5:\n  address: 127.0.0.1\n  port: " + socks.port()
             + "\n  udp: 'udp'\n  username: '" + socks.username + "'\n  password: '" + socks.password
-            + "'\nmisc:\n  max-session-count: 64\n").getBytes(StandardCharsets.UTF_8));
+            + "'\nmapdns:\n  address: " + VPN_DNS
+            + "\n  port: 53\n  network: 100.64.0.0\n  netmask: 255.192.0.0\n  cache-size: 4096\n"
+            + "misc:\n  max-session-count: 128\n  connect-timeout: 60000\n"
+            + "  tcp-read-write-timeout: 600000\n  udp-read-write-timeout: 15000\n")
+            .getBytes(StandardCharsets.UTF_8));
         return file;
     }
 
@@ -227,6 +281,7 @@ public final class SlowVpnService extends VpnService {
             new Intent(this, SlowVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, "slowdns").setContentTitle("SlowDNS")
             .setContentText(label).setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true)
             .setOngoing(true).setContentIntent(open).addAction(
                 new Notification.Action.Builder(null, "Disconnect", disconnect).build()).build();
     }

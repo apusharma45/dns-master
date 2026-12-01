@@ -1,6 +1,6 @@
 # SlowDNS for Android
 
-An SSH-first Android VPN client. Home opens in the center with the selected profile and Connect. Profiles is on the left with one editable SG3 profile. The timestamped Log is on the right. From Home, swipe right for Profiles and left for Log, or tap the bottom tabs.
+An SSH-first Android VPN client. Home shows the selected profile at the top and the connection card centered underneath. Profiles is on the left with one editable SG3 profile. The timestamped Log is on the right. From Home, swipe right for Profiles and left for Log, or tap the bottom tabs.
 
 ## Build on GitHub without a local SDK
 
@@ -29,15 +29,16 @@ You need Android Studio with Android SDK Platform 35, JDK 17 for Gradle, Git, a 
 
 1. Open **Profiles** and check the prefilled SG3 endpoint, port, UDP DNS resolver and SlowDNS NS. The resolver field takes a DNS hostname or IP address and uses UDP port 53.
 2. Add your SSH username and password and the full SlowDNS public key. No SSH host key fingerprint is required.
-3. Save, then tap **Connect** and approve Android's VPN prompt. Read **Log** for DNS startup, SSH authentication, and VPN events. The password stays in memory while the app screen or VPN session is active.
+3. Save, then tap **Connect** and approve Android's VPN prompt. On Android 13 or later, allow notifications to see VPN status and Disconnect in the notification drawer. If previously denied, enable notifications in Android app settings. Read **Log** for DNS startup, SSH authentication, VPN events, and traffic totals every 30 seconds. The password stays in memory while the app screen or VPN session is active.
 4. After **VPN connected**, open a browser and load an HTTPS page. An end-to-end check requires a working provider account, a dnstt-compatible tunnel endpoint, and permission for SSH direct TCP forwarding, including TCP port 53 to the VPN DNS resolver.
-5. Leave the app, lock the screen, and try switching between Wi-Fi and mobile data. The foreground service keeps the session running and retries after detecting a dropped SSH connection. Tap Disconnect from Home or the ongoing notification.
+5. Test YouTube, Instagram, and several HTTPS pages using the same SG3 account and network as your other client. Then lock the screen for several minutes and switch between Wi-Fi and mobile data. Check the Log for traffic progress, connection failures, and reconnection. Tap Disconnect from Home or the ongoing notification.
 
 ## v1 scope
 
-- The VPN routes IPv4 and IPv6 TCP traffic through SSH. System DNS goes to 1.1.1.1 through SSH using DNS over TCP. General UDP traffic (including QUIC) is unsupported. Some apps may require UDP and may fail to connect.
+- The VPN routes IPv4 and IPv6 TCP traffic through SSH. HEV answers system DNS locally at 198.18.0.2 with mapped addresses and forwards the hostname through SSH, so the SSH server resolves it. This avoids a separate DNS-over-TCP round trip for each query. Explicit DNS traffic to 1.1.1.1 and TCP queries to the VPN resolver still use DNS over TCP through SSH; fallback UDP DNS requests run concurrently with bounded workers.
+- SSH cannot relay arbitrary UDP without an additional server-side relay. Unsupported UDP, including QUIC, receives a local IPv4/IPv6 ICMP port-unreachable response to encourage TCP fallback. This does not add UDP support or guarantee fallback in every app. UDP-only apps may still fail. A datagram socket pair preserves packet boundaries between the VPN interface and HEV.
 - The VPN app's own traffic is excluded from the VPN so the outer DNS tunnel can reach the selected resolver without a routing loop. After the VPN is established, recoverable SSH reconnects keep its TUN interface open. Disconnect or terminal errors release it.
-- Reconnect uses SSH keepalives and exponential backoff. Android Always-on VPN and reconnect after reboot are disabled in this version. V2Ray is outside v1.
+- Reconnect uses SSH keepalives (30-second interval, four missed replies) and exponential backoff, with retries woken by underlying network changes. A partial CPU wake lock is held only during the VPN session to keep forwarding active with the screen off; this uses additional battery. The foreground notification provides status and Disconnect. Android or manufacturer power restrictions can still interrupt service. Android Always-on VPN and reconnect after process termination or reboot are disabled in this version because credentials are kept in memory. V2Ray is outside v1.
 - SSH uses JSch's default key exchange settings and automatically accepts SSH host keys inside the dnstt tunnel. The SlowDNS public key authenticates the dnstt server; the SSH endpoint's identity is not independently verified. The existing SG3 profile screenshots establish fields but do not verify dnstt compatibility, SSH forwarding privileges, or algorithm compatibility for the server behind SlowDNS.
 
-Source checks and local SOCKS tests with a mock SSH channel passed. APK compilation, Android execution, native engine integration, and a live SG3 session still require local verification.
+GitHub Actions runs JVM tests and builds the ARM64 APK, including checks for the native libraries. Packet-policy tests cover TCP/DNS forwarding, IPv4/IPv6 UDP rejection and checksums, extension headers, fragments, and malformed input. SOCKS tests cover authentication and unsupported commands. The earlier version connected successfully on a phone; the current changes still need live SG3 throughput, app compatibility, screen-off, and network-switch testing.

@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
 
     private List<String> shownEvents = Collections.emptyList();
     private static final int VPN_CONSENT = 42;
+    private static final int NOTIFICATION_CONSENT = 43;
     private SlowVpnService.Options pendingConsent;
     private final EditText[] fields = new EditText[KEYS.length];
     private final Button[] tabs = new Button[TABS.length];
@@ -118,6 +119,21 @@ public final class MainActivity extends Activity {
 
     private LinearLayout buildHome() {
         LinearLayout body = body();
+        LinearLayout summary = card();
+        summary.addView(text("Selected profile", 14, MUTED, false));
+        homeProfile = text("", 21, INK, true);
+        homeEndpoint = text("", 15, MUTED, false);
+        summary.addView(homeProfile);
+        summary.addView(homeEndpoint);
+        summary.addView(button("Edit profile", SELECTED, INK, () -> show(PROFILES)),
+            new LinearLayout.LayoutParams(-1, dp(48)));
+        body.addView(summary);
+
+        LinearLayout connectionArea = column();
+        connectionArea.setGravity(Gravity.CENTER);
+        connectionArea.setMinimumHeight(dp(300));
+        connectionArea.setPadding(0, dp(16), 0, dp(16));
+        body.addView(connectionArea, new LinearLayout.LayoutParams(-1, -2, 1));
         LinearLayout hero = card();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
         connectionStatus = text("Disconnected", 28, INK, true);
@@ -127,19 +143,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(-1, dp(58));
         connectLayout.setMargins(0, dp(24), 0, dp(12));
         hero.addView(connectButton, connectLayout);
-        body.addView(hero);
-
-        LinearLayout summary = card();
-        summary.addView(text("Selected profile", 14, MUTED, false));
-        homeProfile = text("", 21, INK, true);
-        homeEndpoint = text("", 15, MUTED, false);
-        summary.addView(homeProfile);
-        summary.addView(homeEndpoint);
-        summary.addView(button("Edit profile", SELECTED, INK, () -> show(PROFILES)),
-            new LinearLayout.LayoutParams(-1, dp(48)));
-        LinearLayout.LayoutParams summaryLayout = new LinearLayout.LayoutParams(-1, -2);
-        summaryLayout.setMargins(0, dp(16), 0, 0);
-        body.addView(summary, summaryLayout);
+        connectionArea.addView(hero, new LinearLayout.LayoutParams(-1, -2));
         return body;
     }
 
@@ -262,6 +266,15 @@ public final class MainActivity extends Activity {
     }
 
     private void startVpn() {
+        if (android.os.Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+            && !profile.getBoolean("notification_requested", false)) {
+            profile.edit().putBoolean("notification_requested", true).apply();
+            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS},
+                NOTIFICATION_CONSENT);
+            return;
+        }
         SlowVpnService.queue(pendingConsent);
         pendingConsent = null;
         try {
@@ -272,6 +285,16 @@ public final class MainActivity extends Activity {
             SlowVpnService.dropRequest();
             addEvent("Android could not start the VPN service");
             show(LOG);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == NOTIFICATION_CONSENT && pendingConsent != null) {
+            if (results.length == 0 || results[0] != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                addEvent("VPN notifications are disabled. Enable them in Android app notification settings.");
+            }
+            startVpn();
         }
     }
 

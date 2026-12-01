@@ -9,18 +9,26 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 final class SocksBridge implements AutoCloseable {
     static final String DNS = "1.1.1.1";
+    static final String VPN_DNS = "198.18.0.2";
     private static final byte[] LOOPBACK = {127, 0, 0, 1};
     private final Supplier<Session> session;
     private final ExecutorService workers = Executors.newCachedThreadPool();
-    private final Semaphore slots = new Semaphore(64);
+    private final ExecutorService dnsWorkers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS,
+        new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.DiscardPolicy());
+    private final Semaphore slots = new Semaphore(128);
     private final Set<Socket> clients = ConcurrentHashMap.newKeySet();
     private final Set<DatagramSocket> datagrams = ConcurrentHashMap.newKeySet();
     private final ServerSocket server;
     private volatile boolean closed;
+    private final AtomicLong uploaded = new AtomicLong();
+    private final AtomicLong downloaded = new AtomicLong();
+    private final AtomicLong failedTcp = new AtomicLong();
+    private final AtomicLong failedDns = new AtomicLong();
     final String username = UUID.randomUUID().toString();
     final String password = UUID.randomUUID().toString();
 
@@ -32,10 +40,17 @@ final class SocksBridge implements AutoCloseable {
 
     int port() { return server.getLocalPort(); }
 
+    String trafficSummary() {
+        return "Traffic: up " + uploaded.get() / 1024 + " KiB, down " + downloaded.get() / 1024
+            + " KiB; flows " + clients.size() + "; TCP failures " + failedTcp.get()
+            + "; DNS failures " + failedDns.get();
+    }
+
     private void accept() {
         while (!closed) {
             try {
                 Socket socket = server.accept();
+                socket.setTcpNoDelay(true);
                 synchronized (this) {
                     if (closed || !slots.tryAcquire()) {
                         socket.close();
@@ -94,7 +109,7 @@ final class SocksBridge implements AutoCloseable {
         Session current = session.get();
         if (current == null || !current.isConnected()) throw new IOException("SSH unavailable");
         ChannelDirectTCPIP channel = (ChannelDirectTCPIP) current.openChannel("direct-tcpip");
-        channel.setHost(host);
+        channel.setHost(host.equals(VPN_DNS) && port == 53 ? DNS : host);
         channel.setPort(port);
         return channel;
     }
@@ -107,8 +122,9 @@ final class SocksBridge implements AutoCloseable {
             InputStream remoteIn = channel.getInputStream();
             OutputStream remoteOut = channel.getOutputStream();
             try {
-                channel.connect(15000);
+                channel.connect(60000);
             } catch (Exception failure) {
+                failedTcp.incrementAndGet();
                 reply(output, 5, 0);
                 return;
             }
@@ -116,13 +132,13 @@ final class SocksBridge implements AutoCloseable {
             socket.setSoTimeout(0);
             Future<?> uplink = workers.submit(() -> {
                 try (OutputStream dest = remoteOut) {
-                    copy(input, dest);
+                    copy(input, dest, uploaded);
                 } catch (IOException ignored) {
                     // Closing the channel or local peer ends this direction.
                 }
             });
             try {
-                copy(remoteIn, output);
+                copy(remoteIn, output, downloaded);
                 socket.shutdownOutput();
                 uplink.get(30, TimeUnit.SECONDS);
             } finally {
@@ -169,12 +185,21 @@ final class SocksBridge implements AutoCloseable {
                 if (length < 22 || !Arrays.equals(Arrays.copyOf(buffer, 10),
                     new byte[] {0, 0, 0, 1, 1, 1, 1, 1, 0, 53})) continue;
                 source = request.getSocketAddress();
-                byte[] answer = tcpDns(Arrays.copyOfRange(buffer, 10, length));
-                ByteArrayOutputStream packet = new ByteArrayOutputStream();
-                packet.write(buffer, 0, 10);
-                packet.write(answer);
-                byte[] bytes = packet.toByteArray();
-                relay.send(new DatagramPacket(bytes, bytes.length, source));
+                byte[] query = Arrays.copyOfRange(buffer, 10, length);
+                byte[] header = Arrays.copyOf(buffer, 10);
+                SocketAddress recipient = source;
+                dnsWorkers.execute(() -> {
+                    try {
+                        byte[] answer = tcpDns(query);
+                        ByteArrayOutputStream packet = new ByteArrayOutputStream();
+                        packet.write(header);
+                        packet.write(answer);
+                        byte[] bytes = packet.toByteArray();
+                        relay.send(new DatagramPacket(bytes, bytes.length, recipient));
+                    } catch (Exception failure) {
+                        if (!relay.isClosed()) failedDns.incrementAndGet();
+                    }
+                });
             } catch (Exception ignored) {
                 // UDP clients retry when a query fails.
             }
@@ -186,14 +211,14 @@ final class SocksBridge implements AutoCloseable {
         try {
             DataInputStream input = new DataInputStream(channel.getInputStream());
             DataOutputStream output = new DataOutputStream(channel.getOutputStream());
-            channel.connect(8000);
+            channel.connect(30000);
             Future<byte[]> answer = workers.submit(() ->
                 readBytes(input, input.readUnsignedShort()));
             try {
                 output.writeShort(query.length);
                 output.write(query);
                 output.flush();
-                return answer.get(8, TimeUnit.SECONDS);
+                return answer.get(30, TimeUnit.SECONDS);
             } finally {
                 answer.cancel(true);
             }
@@ -229,12 +254,13 @@ final class SocksBridge implements AutoCloseable {
         out.flush();
     }
 
-    private static void copy(InputStream in, OutputStream out) throws IOException {
-        byte[] buffer = new byte[8192];
+    private static void copy(InputStream in, OutputStream out, AtomicLong total) throws IOException {
+        byte[] buffer = new byte[32768];
         int count;
         while ((count = in.read(buffer)) != -1) {
             out.write(buffer, 0, count);
             out.flush();
+            total.addAndGet(count);
         }
     }
 
@@ -246,5 +272,6 @@ final class SocksBridge implements AutoCloseable {
             try { socket.close(); } catch (IOException ignored) {}
         }
         workers.shutdownNow();
+        dnsWorkers.shutdownNow();
     }
 }

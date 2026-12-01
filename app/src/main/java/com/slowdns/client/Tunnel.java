@@ -46,9 +46,11 @@ final class Tunnel implements AutoCloseable {
         // Accept the SSH host key without requiring a separate fingerprint in the profile.
         session.setConfig("StrictHostKeyChecking", "no");
         session.setConfig("PreferredAuthentications", "password,keyboard-interactive");
+        session.setConfig("max_input_buffer_size", "131072");
         session.setPassword(password);
-        session.setServerAliveInterval(15000);
-        session.setServerAliveCountMax(3);
+        // Allow slow DNS transports time to recover before declaring a dead SSH session.
+        session.setServerAliveInterval(30000);
+        session.setServerAliveCountMax(4);
         session.setSocketFactory(new SocketFactory() {
             public Socket createSocket(String ignoredHost, int ignoredPort) {
                 return transport;
@@ -88,6 +90,8 @@ final class Tunnel implements AutoCloseable {
             }
             try {
                 candidate.connect(new InetSocketAddress(LOOPBACK, port), 350);
+                candidate.setTcpNoDelay(true);
+                candidate.setKeepAlive(true);
                 return candidate;
             } catch (IOException failure) {
                 candidate.close();
