@@ -21,6 +21,7 @@ final class SocksBridge implements AutoCloseable {
     private final ExecutorService dnsWorkers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS,
         new ArrayBlockingQueue<>(32), new ThreadPoolExecutor.DiscardPolicy());
     private final Semaphore slots = new Semaphore(128);
+    private final Semaphore downloadBudget = new Semaphore(16 * 1024 * 1024);
     private final Set<Socket> clients = ConcurrentHashMap.newKeySet();
     private final Set<DatagramSocket> datagrams = ConcurrentHashMap.newKeySet();
     private final ServerSocket server;
@@ -29,6 +30,9 @@ final class SocksBridge implements AutoCloseable {
     private final AtomicLong downloaded = new AtomicLong();
     private final AtomicLong failedTcp = new AtomicLong();
     private final AtomicLong failedDns = new AtomicLong();
+    private final AtomicLong stalledFlows = new AtomicLong();
+    private final AtomicLong rejectedTcp = new AtomicLong();
+    private final AtomicLong timedOutTcp = new AtomicLong();
     final String username = UUID.randomUUID().toString();
     final String password = UUID.randomUUID().toString();
 
@@ -43,7 +47,8 @@ final class SocksBridge implements AutoCloseable {
     String trafficSummary() {
         return "Traffic: up " + uploaded.get() / 1024 + " KiB, down " + downloaded.get() / 1024
             + " KiB; flows " + clients.size() + "; TCP failures " + failedTcp.get()
-            + "; DNS failures " + failedDns.get();
+            + " (server rejected " + rejectedTcp.get() + ", timeout " + timedOutTcp.get() + ")"
+            + "; DNS failures " + failedDns.get() + "; stalled flows reset " + stalledFlows.get();
     }
 
     private void accept() {
@@ -117,14 +122,22 @@ final class SocksBridge implements AutoCloseable {
     private void forwardTcp(Socket socket, DataInputStream input, DataOutputStream output,
                             String host, int port) throws Exception {
         ChannelDirectTCPIP channel = null;
-        try {
+        try (DownloadBuffer remoteIn = new DownloadBuffer(512 * 1024, downloadBudget, () -> {
+            stalledFlows.incrementAndGet();
+            try { socket.setSoLinger(true, 0); socket.close(); } catch (IOException ignored) {}
+        })) {
             channel = open(host, port);
-            InputStream remoteIn = channel.getInputStream();
+            channel.setOutputStream(remoteIn.sink());
             OutputStream remoteOut = channel.getOutputStream();
             try {
                 channel.connect(60000);
             } catch (Exception failure) {
                 failedTcp.incrementAndGet();
+                if (channel.getExitStatus() > 0) rejectedTcp.incrementAndGet();
+                else if (failure.getMessage() != null
+                    && failure.getMessage().toLowerCase(java.util.Locale.ROOT).contains("timeout")) {
+                    timedOutTcp.incrementAndGet();
+                }
                 reply(output, 5, 0);
                 return;
             }

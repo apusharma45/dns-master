@@ -15,6 +15,8 @@ import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -58,6 +60,7 @@ public final class MainActivity extends Activity {
     private EditText passwordField;
     private Button connectButton;
     private TextView connectionStatus;
+    private ImageButton settingsButton;
     private final android.os.Handler monitor = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
         public void run() {
@@ -84,7 +87,19 @@ public final class MainActivity extends Activity {
         setContentView(root);
         TextView title = text("SlowDNS", 24, INK, true);
         title.setPadding(dp(20), dp(12), dp(20), dp(12));
-        root.addView(title);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, dp(16), 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        settingsButton = new ImageButton(this);
+        settingsButton.setImageResource(com.slowdns.client.R.drawable.ic_settings);
+        settingsButton.setContentDescription("Connection settings");
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+        settingsButton.setBackgroundResource(ripple.resourceId);
+        settingsButton.setOnClickListener(view -> showSettings());
+        header.addView(settingsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        root.addView(header);
 
         android.widget.FrameLayout content = new android.widget.FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -129,22 +144,72 @@ public final class MainActivity extends Activity {
             new LinearLayout.LayoutParams(-1, dp(48)));
         body.addView(summary);
 
-        LinearLayout connectionArea = column();
-        connectionArea.setGravity(Gravity.CENTER);
-        connectionArea.setMinimumHeight(dp(300));
-        connectionArea.setPadding(0, dp(16), 0, dp(16));
-        body.addView(connectionArea, new LinearLayout.LayoutParams(-1, -2, 1));
         LinearLayout hero = card();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
         connectionStatus = text("Disconnected", 28, INK, true);
+        connectionStatus.setGravity(Gravity.CENTER);
         hero.addView(connectionStatus);
-        hero.addView(text("SlowDNS over SSH", 15, MUTED, false));
+        TextView subtitle = text("SlowDNS over SSH", 15, MUTED, false);
+        subtitle.setGravity(Gravity.CENTER);
+        hero.addView(subtitle);
         connectButton = button("Connect", GREEN, Color.WHITE, this::toggleConnection);
         LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(-1, dp(58));
         connectLayout.setMargins(0, dp(24), 0, dp(12));
         hero.addView(connectButton, connectLayout);
-        connectionArea.addView(hero, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams heroLayout = new LinearLayout.LayoutParams(-1, -2);
+        heroLayout.setMargins(0, dp(16), 0, 0);
+        body.addView(hero, heroLayout);
         return body;
+    }
+
+    private void showSettings() {
+        SharedPreferences preferences = getSharedPreferences("slowdns_settings", MODE_PRIVATE);
+        ConnectionSettings current = SlowVpnService.loadSettings(this);
+        LinearLayout form = body();
+        Switch keepAlive = new Switch(this);
+        keepAlive.setText("SSH keep-alive");
+        keepAlive.setChecked(current.keepAlive());
+        form.addView(keepAlive, new LinearLayout.LayoutParams(-1, dp(52)));
+        Switch wakeLock = new Switch(this);
+        wakeLock.setText("Wake lock (screen-off connection)");
+        wakeLock.setChecked(current.wakeLock());
+        form.addView(wakeLock, new LinearLayout.LayoutParams(-1, dp(52)));
+        EditText retryLimit = addField(form, "Retry limit (0 = unlimited)",
+            Integer.toString(current.retryLimit()), InputType.TYPE_CLASS_NUMBER);
+        EditText retryWait = addField(form, "Retry wait (seconds)",
+            Integer.toString(current.retryWaitSeconds()), InputType.TYPE_CLASS_NUMBER);
+        form.addView(text("Retry wait stays fixed. The retry count resets after 30 seconds connected. "
+            + "Saved changes apply on your next connection.", 13, MUTED, false));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle("Connection settings").setView(scroll)
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(view -> {
+                int limit;
+                int wait;
+                try {
+                    limit = Integer.parseInt(retryLimit.getText().toString().trim());
+                    if (limit < 0 || limit > 100) throw new NumberFormatException();
+                } catch (NumberFormatException invalid) {
+                    retryLimit.setError("Enter 0 to 100");
+                    return;
+                }
+                try {
+                    wait = Integer.parseInt(retryWait.getText().toString().trim());
+                    if (wait < 1 || wait > 60) throw new NumberFormatException();
+                } catch (NumberFormatException invalid) {
+                    retryWait.setError("Enter 1 to 60 seconds");
+                    return;
+                }
+                preferences.edit().putBoolean("keep_alive", keepAlive.isChecked())
+                    .putBoolean("wake_lock", wakeLock.isChecked())
+                    .putInt("retry_limit", limit).putInt("retry_wait_seconds", wait).apply();
+                addEvent("Connection settings saved; apply on next connection");
+                dialog.dismiss();
+            }));
+        dialog.show();
     }
 
     private LinearLayout buildProfiles() {
@@ -347,6 +412,7 @@ public final class MainActivity extends Activity {
             focus.clearFocus();
         }
         page = destination;
+        settingsButton.setVisibility(page == HOME ? View.VISIBLE : View.INVISIBLE);
         for (int i = 0; i < pages.length; i++) {
             boolean selected = i == page;
             pages[i].setVisibility(selected ? View.VISIBLE : View.GONE);

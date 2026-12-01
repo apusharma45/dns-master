@@ -69,6 +69,15 @@ public final class SlowVpnService extends VpnService {
     record Options(String name, String host, int port, String resolver, String ns,
                    String key, String user, String password) {}
 
+    static ConnectionSettings loadSettings(android.content.Context context) {
+        android.content.SharedPreferences preferences = context.getSharedPreferences("slowdns_settings", MODE_PRIVATE);
+        ConnectionSettings defaults = ConnectionSettings.DEFAULT;
+        return new ConnectionSettings(preferences.getBoolean("keep_alive", defaults.keepAlive()),
+            preferences.getBoolean("wake_lock", defaults.wakeLock()),
+            preferences.getInt("retry_limit", defaults.retryLimit()),
+            preferences.getInt("retry_wait_seconds", defaults.retryWaitSeconds()));
+    }
+
     static String status() { return status; }
     static boolean active() { return active; }
     static boolean stopping() { return stopping; }
@@ -127,9 +136,16 @@ public final class SlowVpnService extends VpnService {
         };
         boolean watchingNetworks = false;
         try {
-            awake = getSystemService(PowerManager.class).newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK, "SlowDNS:Vpn");
-            awake.acquire();
+            ConnectionSettings settings = loadSettings(this);
+            log("Settings: keep-alive " + (settings.keepAlive() ? "on" : "off")
+                + ", wake lock " + (settings.wakeLock() ? "on" : "off")
+                + ", retry limit " + (settings.retryLimit() == 0 ? "unlimited" : settings.retryLimit())
+                + ", fixed wait " + settings.retryWaitSeconds() + " seconds");
+            if (settings.wakeLock()) {
+                awake = getSystemService(PowerManager.class).newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "SlowDNS:Vpn");
+                awake.acquire();
+            }
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networks);
@@ -138,8 +154,12 @@ public final class SlowVpnService extends VpnService {
                 "libdnstt_client.so").toPath();
             if (!Files.isExecutable(executable)) throw new IOException("Bundled DNS client is missing or cannot run");
 
-            int delay = 2;
+            int failures = 0;
             do {
+                long attemptStarted = android.os.SystemClock.elapsedRealtime();
+                log("Connection attempt " + (failures + 1));
+                log("DNS resolver: " + options.resolver() + "; NS: " + options.ns());
+                log("SSH endpoint: " + options.host() + ":" + options.port());
                 long observedNetwork;
                 synchronized (retrySignal) { observedNetwork = networkVersion; }
                 Tunnel attempt = new Tunnel();
@@ -147,14 +167,16 @@ public final class SlowVpnService extends VpnService {
                 try {
                     checkRunning();
                     attempt.connect(executable, options.host(), options.port(), options.resolver(),
-                        options.ns(), options.key(), options.user(), options.password(), SlowVpnService::log);
+                        options.ns(), options.key(), options.user(), options.password(), settings, SlowVpnService::log);
                     checkRunning();
                     if (device == null) {
                         socks = new SocksBridge(() -> {
                             Tunnel current = tunnel;
                             return current == null ? null : current.session();
                         });
+                        log("Local SOCKS5 listener ready; preparing DNS mapping");
                         config = writeConfig(socks);
+                        log("Requesting Android VPN interface (IPv4 and IPv6)");
                         device = new Builder().setSession("SlowDNS · " + options.name())
                             .setMtu(MTU).addAddress(IPV4, 24).addAddress(IPV6, 64)
                             .addRoute("0.0.0.0", 0).addRoute("::", 0)
@@ -162,13 +184,14 @@ public final class SlowVpnService extends VpnService {
                             .establish();
                         if (device == null) throw new IOException("VPN permission is unavailable");
                         checkRunning();
+                        log("VPN interface created; starting packet forwarding engine");
                         packets = new PacketBridge(device, SlowVpnService::log);
                         bridgeStarted = TProxyService.TProxyStartService(config.getAbsolutePath(), packets.fd());
                         if (!bridgeStarted) throw new IOException("Packet forwarding engine could not start");
                     }
                     checkRunning();
                     state("Connected");
-                    log("VPN connected");
+                    log("VPN connected (" + (android.os.SystemClock.elapsedRealtime() - attemptStarted) + " ms)");
                     long started = android.os.SystemClock.elapsedRealtime();
                     long lastSummary = started;
                     while (!stop && attempt.isConnected() && packets.isRunning() && TProxyService.TProxyIsRunning()) {
@@ -181,7 +204,7 @@ public final class SlowVpnService extends VpnService {
                     }
                     checkRunning();
                     if (!packets.isRunning() || !TProxyService.TProxyIsRunning()) throw new IOException("Packet forwarding stopped");
-                    if (android.os.SystemClock.elapsedRealtime() - started >= 30000) delay = 2;
+                    if (android.os.SystemClock.elapsedRealtime() - started >= 30000) failures = 0;
                     log("SSH session ended");
                 } catch (Exception failure) {
                     if (stop) break;
@@ -194,12 +217,22 @@ public final class SlowVpnService extends VpnService {
                     tunnel = null;
                 }
                 if (stop) break;
-                state("Reconnecting");
-                log("Retrying in " + delay + " seconds");
-                synchronized (retrySignal) {
-                    if (!stop && networkVersion == observedNetwork) retrySignal.wait(delay * 1000L);
+                failures++;
+                if (!settings.shouldRetry(failures)) {
+                    log("Retry limit reached (" + settings.retryLimit() + "); tap Connect to try again");
+                    break;
                 }
-                delay = Math.min(delay * 2, 30);
+                state("Reconnecting");
+                log("Retry " + failures + (settings.retryLimit() == 0 ? "" : "/" + settings.retryLimit())
+                    + " in " + settings.retryWaitSeconds() + " seconds");
+                synchronized (retrySignal) {
+                    long deadline = android.os.SystemClock.elapsedRealtime() + settings.retryWaitMillis();
+                    while (!stop && networkVersion == observedNetwork) {
+                        long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+                        if (remaining <= 0) break;
+                        retrySignal.wait(remaining);
+                    }
+                }
             } while (!stop);
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
@@ -263,6 +296,9 @@ public final class SlowVpnService extends VpnService {
             if (normalized.contains("hostkey")) return "SSH host key negotiation failed";
             if (normalized.contains("auth fail") || normalized.contains("auth cancel")) return "SSH authentication failed";
             if (normalized.contains("algorithm negotiation")) return "SSH algorithm negotiation failed";
+            if (normalized.contains("timeout") || normalized.contains("timed out")) return "DNS/SSH connection setup timed out";
+            if (normalized.contains("connection cancelled")) return "Connection attempt cancelled; preparing another attempt";
+            if (normalized.contains("connection refused")) return "Local tunnel transport refused the connection";
             if (detail.startsWith("DNS client") || detail.startsWith("VPN permission")
                 || detail.startsWith("Bundled DNS") || detail.startsWith("Packet forwarding")) return detail;
         }

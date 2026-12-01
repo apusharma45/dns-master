@@ -21,8 +21,9 @@ final class Tunnel implements AutoCloseable {
     Session session() { return ssh; }
 
     void connect(Path executable, String host, int port, String resolver, String ns,
-                 String dnsKey, String username, String password,
+                 String dnsKey, String username, String password, ConnectionSettings settings,
                  java.util.function.Consumer<String> log) throws Exception {
+        long started = System.nanoTime();
         int localPort;
         try (ServerSocket reservation = new ServerSocket()) {
             reservation.bind(new InetSocketAddress(LOOPBACK, 0));
@@ -37,11 +38,15 @@ final class Tunnel implements AutoCloseable {
             Process process = dns;
             new Thread(() -> drain(process), "dnstt-output").start();
         }
+        log.accept("DNS client process started; waiting for its local listener");
         Socket transport = awaitListener(localPort);
-        log.accept("DNS client listening locally. Starting SSH handshake.");
+        transport.setKeepAlive(settings.keepAlive());
+        log.accept("DNS listener ready (" + (System.nanoTime() - started) / 1_000_000 + " ms). Starting SSH handshake.");
 
         JSch jsch = new JSch();
         Session session = jsch.getSession(username, host, port);
+        HandshakeLog handshake = new HandshakeLog(log);
+        session.setLogger(handshake);
         // SSH runs through dnstt, which authenticates its server using the profile's public key.
         // Accept the SSH host key without requiring a separate fingerprint in the profile.
         session.setConfig("StrictHostKeyChecking", "no");
@@ -49,7 +54,7 @@ final class Tunnel implements AutoCloseable {
         session.setConfig("max_input_buffer_size", "131072");
         session.setPassword(password);
         // Allow slow DNS transports time to recover before declaring a dead SSH session.
-        session.setServerAliveInterval(30000);
+        session.setServerAliveInterval(settings.keepAlive() ? 30000 : 0);
         session.setServerAliveCountMax(4);
         session.setSocketFactory(new SocketFactory() {
             public Socket createSocket(String ignoredHost, int ignoredPort) {
@@ -66,10 +71,14 @@ final class Tunnel implements AutoCloseable {
             checkOpen();
             ssh = session;
         }
-        session.connect(30000);
+        try {
+            session.connect(60000);
+        } finally {
+            handshake.finish();
+        }
         session.setPassword((String) null);
         checkOpen();
-        log.accept("SSH authenticated through SlowDNS");
+        log.accept("SSH authenticated through SlowDNS (" + (System.nanoTime() - started) / 1_000_000 + " ms total)");
     }
 
     boolean isConnected() {
@@ -91,7 +100,6 @@ final class Tunnel implements AutoCloseable {
             try {
                 candidate.connect(new InetSocketAddress(LOOPBACK, port), 350);
                 candidate.setTcpNoDelay(true);
-                candidate.setKeepAlive(true);
                 return candidate;
             } catch (IOException failure) {
                 candidate.close();

@@ -19,6 +19,41 @@ import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider;
 import static org.junit.Assert.*;
 
 public class SocksBridgeTest {
+    private static SshServer sshServer() {
+        SshServer server = SshServer.setUpDefaultServer();
+        server.setHost("127.0.0.1");
+        server.setPort(0);
+        SimpleGeneratorHostKeyProvider keys = new SimpleGeneratorHostKeyProvider();
+        keys.setAlgorithm("RSA");
+        keys.setKeySize(2048);
+        server.setKeyPairProvider(keys);
+        server.setPasswordAuthenticator((user, password, session) ->
+            user.equals("test-user") && password.equals("test-password"));
+        server.setForwardingFilter(AcceptAllForwardingFilter.INSTANCE);
+        return server;
+    }
+
+    private static Session connectSsh(SshServer server) throws Exception {
+        Session ssh = new JSch().getSession("test-user", "127.0.0.1", server.getPort());
+        ssh.setPassword("test-password");
+        ssh.setConfig("StrictHostKeyChecking", "no");
+        ssh.setConfig("max_input_buffer_size", "131072");
+        ssh.connect(10000);
+        return ssh;
+    }
+
+    private static void connectProxy(Socket socket, SocksBridge bridge, int destination) throws Exception {
+        authenticate(socket, bridge);
+        DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+        out.write(new byte[] {5, 1, 0, 1, 127, 0, 0, 1});
+        out.writeShort(destination);
+        out.flush();
+        DataInputStream in = new DataInputStream(socket.getInputStream());
+        assertEquals(5, in.readUnsignedByte());
+        assertEquals(0, in.readUnsignedByte());
+        in.readFully(new byte[8]);
+    }
+
     private static void authenticate(Socket socket, SocksBridge bridge) throws Exception {
         socket.setSoTimeout(10000);
         DataOutputStream out = new DataOutputStream(socket.getOutputStream());
@@ -86,26 +121,13 @@ public class SocksBridgeTest {
     }
 
     @Test(timeout = 30000) public void parallelLargeTransfersAndHalfCloseWorkThroughRealSsh() throws Exception {
-        SshServer server = SshServer.setUpDefaultServer();
-        server.setHost("127.0.0.1");
-        server.setPort(0);
-        SimpleGeneratorHostKeyProvider keys = new SimpleGeneratorHostKeyProvider();
-        keys.setAlgorithm("RSA");
-        keys.setKeySize(2048);
-        server.setKeyPairProvider(keys);
-        server.setPasswordAuthenticator((user, password, session) ->
-            user.equals("test-user") && password.equals("test-password"));
-        server.setForwardingFilter(AcceptAllForwardingFilter.INSTANCE);
+        SshServer server = sshServer();
         ExecutorService pool = Executors.newFixedThreadPool(6);
         Session ssh = null;
         try (ServerSocket origin = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
             origin.setSoTimeout(10000);
             server.start();
-            ssh = new JSch().getSession("test-user", "127.0.0.1", server.getPort());
-            ssh.setPassword("test-password");
-            ssh.setConfig("StrictHostKeyChecking", "no");
-            ssh.setConfig("max_input_buffer_size", "131072");
-            ssh.connect(10000);
+            ssh = connectSsh(server);
             Session connected = ssh;
             try (SocksBridge bridge = new SocksBridge(() -> connected)) {
                 List<Future<?>> tasks = new ArrayList<>();
@@ -150,6 +172,53 @@ public class SocksBridgeTest {
             if (ssh != null) ssh.disconnect();
             server.stop(true);
             pool.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 30000) public void stalledDownloadDoesNotFreezeOtherSshChannels() throws Exception {
+        SshServer server = sshServer();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        Session ssh = null;
+        try (ServerSocket flood = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+             ServerSocket small = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            flood.setSoTimeout(10000);
+            small.setSoTimeout(10000);
+            server.start();
+            ssh = connectSsh(server);
+            Session connected = ssh;
+            Future<?> producer = worker.submit(() -> {
+                try (Socket socket = flood.accept()) {
+                    byte[] bytes = new byte[32768];
+                    for (int i = 0; i < 2048; i++) socket.getOutputStream().write(bytes);
+                } catch (java.io.IOException expected) {
+                    // A stalled flow is deliberately reset rather than blocking all SSH traffic.
+                }
+            });
+            try (SocksBridge bridge = new SocksBridge(() -> connected);
+                 Socket stalled = new Socket()) {
+                stalled.setReceiveBufferSize(1024);
+                stalled.connect(new java.net.InetSocketAddress("127.0.0.1", bridge.port()));
+                connectProxy(stalled, bridge, flood.getLocalPort());
+                // Stop consuming this large download while another connection is opened.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (!bridge.trafficSummary().contains("stalled flows reset 1") && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                try (Socket healthy = new Socket("127.0.0.1", bridge.port())) {
+                    connectProxy(healthy, bridge, small.getLocalPort());
+                    try (Socket origin = small.accept()) {
+                        origin.getOutputStream().write(new byte[] {4, 5, 6});
+                    }
+                    assertArrayEquals(new byte[] {4, 5, 6}, healthy.getInputStream().readAllBytes());
+                }
+                assertTrue(ssh.isConnected());
+                assertTrue(bridge.trafficSummary().contains("stalled flows reset 1"));
+            }
+            producer.get(5, TimeUnit.SECONDS);
+        } finally {
+            if (ssh != null) ssh.disconnect();
+            server.stop(true);
+            worker.shutdownNow();
         }
     }
 }

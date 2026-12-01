@@ -23,6 +23,8 @@ final class PacketBridge implements AutoCloseable {
     private ParcelFileDescriptor nativeFd;
     private volatile boolean closed;
     private volatile boolean failed;
+    private final ThreadLocal<StructPollfd[]> pollers = ThreadLocal.withInitial(
+        () -> new StructPollfd[] {new StructPollfd()});
 
     PacketBridge(ParcelFileDescriptor device, Consumer<String> log) throws Exception {
         this.log = log;
@@ -94,13 +96,16 @@ final class PacketBridge implements AutoCloseable {
     }
 
     private int read(FileDescriptor fd, byte[] packet) throws Exception {
-        if (!ready(fd, OsConstants.POLLIN)) return 0;
         try {
             int count = Os.read(fd, packet, 0, packet.length);
             if (count == 0) throw new IOException("Packet interface closed");
             return count;
         } catch (ErrnoException failure) {
-            if (failure.errno == OsConstants.EAGAIN || failure.errno == OsConstants.EINTR) return 0;
+            if (failure.errno == OsConstants.EAGAIN) {
+                ready(fd, OsConstants.POLLIN);
+                return 0;
+            }
+            if (failure.errno == OsConstants.EINTR) return 0;
             throw failure;
         }
     }
@@ -122,11 +127,13 @@ final class PacketBridge implements AutoCloseable {
     }
 
     private boolean ready(FileDescriptor fd, int events) throws Exception {
-        StructPollfd poll = new StructPollfd();
+        StructPollfd[] descriptors = pollers.get();
+        StructPollfd poll = descriptors[0];
         poll.fd = fd;
         poll.events = (short) events;
+        poll.revents = 0;
         try {
-            return Os.poll(new StructPollfd[] {poll}, 500) > 0;
+            return Os.poll(descriptors, 500) > 0;
         } catch (ErrnoException failure) {
             if (failure.errno == OsConstants.EINTR) return false;
             throw failure;
