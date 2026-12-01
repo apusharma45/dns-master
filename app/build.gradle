@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+android {
+    namespace 'com.slowdns.client'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.slowdns.client'
+        minSdk 26
+        targetSdk 34
+        ndk { abiFilters 'arm64-v8a' }
+        versionCode 3
+        versionName '1.0.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+android {
+    packaging {
+        jniLibs.useLegacyPackaging = true
+    }
+}
+
+dependencies {
+    implementation 'com.github.mwiede:jsch:2.28.4'
+    implementation files('libs/hev-socks5-tunnel.aar')
+}
+
+tasks.named('preBuild').configure {
+    doLast {
+        if (!file('libs/hev-socks5-tunnel.aar').isFile()) {
+            throw new GradleException('Download the HEV Android AAR. See README.md.')
+        }
+        if (!file('src/main/jniLibs/arm64-v8a/libdnstt_client.so').isFile()) {
+            throw new GradleException('Bundle the arm64 dnstt client with build-dnstt.sh before building. See README.md.')
+        }
+    }
+}
