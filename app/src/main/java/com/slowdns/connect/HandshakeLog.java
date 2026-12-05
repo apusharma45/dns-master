@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import com.jcraft.jsch.Logger;
 import java.util.HashSet;

@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 /** Rejects UDP that the SSH transport cannot carry, so clients can try TCP promptly. */
 final class PacketPolicy {

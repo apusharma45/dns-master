@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import org.junit.Test;
 import java.io.DataInputStream;

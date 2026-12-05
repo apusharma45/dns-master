@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import java.io.IOException;
 import java.io.InputStream;

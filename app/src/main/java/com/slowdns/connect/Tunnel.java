@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
@@ -79,6 +79,14 @@ final class Tunnel implements AutoCloseable {
         session.setPassword((String) null);
         checkOpen();
         log.accept("SSH authenticated through SlowDNS (" + (System.nanoTime() - started) / 1_000_000 + " ms total)");
+        // Informational display only: this does not add host-key checking or change the handshake.
+        try {
+            byte[] hostKey = java.util.Base64.getDecoder().decode(session.getHostKey().getKey());
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(hostKey);
+            log.accept("SSH fingerprint: SHA256:" + java.util.Base64.getEncoder().withoutPadding().encodeToString(digest));
+        } catch (Exception ignored) {
+            log.accept("SSH host key accepted automatically");
+        }
     }
 
     boolean isConnected() {

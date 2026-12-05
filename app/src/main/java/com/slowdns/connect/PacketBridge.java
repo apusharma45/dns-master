@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;

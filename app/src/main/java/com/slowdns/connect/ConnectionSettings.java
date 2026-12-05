@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 record ConnectionSettings(boolean keepAlive, boolean wakeLock, int retryLimit, int retryWaitSeconds) {
     static final ConnectionSettings DEFAULT = new ConnectionSettings(true, true, 5, 2);

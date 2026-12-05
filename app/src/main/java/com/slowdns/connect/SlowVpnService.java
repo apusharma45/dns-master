@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -27,8 +27,8 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 public final class SlowVpnService extends VpnService {
-    static final String START = "com.slowdns.client.START";
-    static final String STOP = "com.slowdns.client.STOP";
+    static final String START = "com.slowdns.connect.START";
+    static final String STOP = "com.slowdns.connect.STOP";
     private static final int NOTIFICATION_ID = 20;
     private static final int MTU = 1400;
     private static final String IPV4 = "198.18.0.1";
@@ -143,7 +143,7 @@ public final class SlowVpnService extends VpnService {
                 + ", fixed wait " + settings.retryWaitSeconds() + " seconds");
             if (settings.wakeLock()) {
                 awake = getSystemService(PowerManager.class).newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK, "SlowDNS:Vpn");
+                    PowerManager.PARTIAL_WAKE_LOCK, "SlowDNSConnect:Vpn");
                 awake.acquire();
             }
             connectivity.registerNetworkCallback(new NetworkRequest.Builder()
@@ -177,7 +177,7 @@ public final class SlowVpnService extends VpnService {
                         log("Local SOCKS5 listener ready; preparing DNS mapping");
                         config = writeConfig(socks);
                         log("Requesting Android VPN interface (IPv4 and IPv6)");
-                        device = new Builder().setSession("SlowDNS · " + options.name())
+                        device = new Builder().setSession("SlowDNS Connect - " + options.name())
                             .setMtu(MTU).addAddress(IPV4, 24).addAddress(IPV6, 64)
                             .addRoute("0.0.0.0", 0).addRoute("::", 0)
                             .addDnsServer(VPN_DNS).addDisallowedApplication(getPackageName())
@@ -315,7 +315,7 @@ public final class SlowVpnService extends VpnService {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent disconnect = PendingIntent.getService(this, 1,
             new Intent(this, SlowVpnService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, "slowdns").setContentTitle("SlowDNS")
+        return new Notification.Builder(this, "slowdns").setContentTitle("SlowDNS Connect")
             .setContentText(label).setSmallIcon(android.R.drawable.ic_lock_lock)
             .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true)
             .setOngoing(true).setContentIntent(open).addAction(

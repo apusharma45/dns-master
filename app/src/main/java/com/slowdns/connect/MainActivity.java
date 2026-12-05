@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import android.app.Activity;
 import android.content.Intent;
@@ -16,6 +16,8 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.RadioButton;
+import android.widget.CheckBox;
 import android.widget.Switch;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -23,6 +25,8 @@ import android.widget.TextView;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int PROFILES = 0;
@@ -35,29 +39,25 @@ public final class MainActivity extends Activity {
     private static final int SELECTED = Color.rgb(223, 237, 230);
 
     private static final String[] TABS = {"Profiles", "Home", "Log"};
-    private static final String[] KEYS = {"name", "host", "port", "dns", "ns", "key", "user"};
-    private static final String[] LABELS = {
-        "Profile name", "SSH host", "SSH port", "DNS resolver",
-        "SlowDNS NS", "SlowDNS public key", "SSH username"
-    };
-    private static final String[] DEFAULTS = {
-        "SG3", "sg3.vpnjantit.com", "22", "58.145.191.174",
-        "ns-sg3.vpnjantit.com", "", ""
-    };
-
     private List<String> shownEvents = Collections.emptyList();
     private static final int VPN_CONSENT = 42;
     private static final int NOTIFICATION_CONSENT = 43;
+    private static final int IMPORT_CONFIG = 44;
+    private static final int EXPORT_CONFIG = 45;
     private SlowVpnService.Options pendingConsent;
-    private final EditText[] fields = new EditText[KEYS.length];
     private final Button[] tabs = new Button[TABS.length];
     private final ScrollView[] pages = new ScrollView[TABS.length];
-    private SharedPreferences profile;
+    private SharedPreferences uiPreferences;
+    private ProfileStore profileStore;
+    private ProfileBook profileBook;
+    private ProfileFileTasks fileTasks;
+    private ArrayList<String> exportIds;
+    private boolean exportPasswords;
+    private LinearLayout profileRows;
     private LinearLayout logEntries;
     private TextView homeProfile;
     private TextView homeEndpoint;
     private int page = HOME;
-    private EditText passwordField;
     private Button connectButton;
     private TextView connectionStatus;
     private ImageButton settingsButton;
@@ -75,7 +75,25 @@ public final class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
-        profile = getSharedPreferences("slowdns_profile", MODE_PRIVATE);
+        uiPreferences = getSharedPreferences("slowdns_ui", MODE_PRIVATE);
+        profileStore = new ProfileStore(this);
+        Object retained = getLastNonConfigurationInstance();
+        fileTasks = retained instanceof ProfileFileTasks tasks ? tasks : new ProfileFileTasks();
+        if (state != null) {
+            exportIds = state.getStringArrayList("export_ids");
+            exportPasswords = state.getBoolean("export_passwords");
+        }
+        try {
+            profileBook = profileStore.load();
+        } catch (java.io.IOException | java.security.GeneralSecurityException failure) {
+            LinearLayout error = body();
+            error.addView(text("Could not open saved profiles. Your data has been kept.", 18, INK, true));
+            error.addView(button("Try again", GREEN, Color.WHITE, this::recreate));
+            if (SlowVpnService.active()) error.addView(button("Disconnect VPN", SELECTED, INK,
+                () -> startService(new Intent(this, SlowVpnService.class).setAction(SlowVpnService.STOP))));
+            setContentView(error);
+            return;
+        }
         getWindow().setStatusBarColor(SURFACE);
         getWindow().setNavigationBarColor(SURFACE);
         getWindow().getDecorView().setSystemUiVisibility(
@@ -85,14 +103,14 @@ public final class MainActivity extends Activity {
         LinearLayout root = column();
         root.setBackgroundColor(SURFACE);
         setContentView(root);
-        TextView title = text("SlowDNS", 24, INK, true);
+        TextView title = text("SlowDNS Connect", 24, INK, true);
         title.setPadding(dp(20), dp(12), dp(20), dp(12));
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(0, 0, dp(16), 0);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         settingsButton = new ImageButton(this);
-        settingsButton.setImageResource(com.slowdns.client.R.drawable.ic_settings);
+        settingsButton.setImageResource(com.slowdns.connect.R.drawable.ic_settings);
         settingsButton.setContentDescription("Connection settings");
         android.util.TypedValue ripple = new android.util.TypedValue();
         getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
@@ -124,12 +142,15 @@ public final class MainActivity extends Activity {
         root.addView(navigation);
         updateProfile();
         show(state == null ? HOME : state.getInt("page", HOME));
+        fileTasks.attach(this);
     }
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("page", page);
+        state.putStringArrayList("export_ids", exportIds);
+        state.putBoolean("export_passwords", exportPasswords);
     }
 
     private LinearLayout buildHome() {
@@ -140,7 +161,7 @@ public final class MainActivity extends Activity {
         homeEndpoint = text("", 15, MUTED, false);
         summary.addView(homeProfile);
         summary.addView(homeEndpoint);
-        summary.addView(button("Edit profile", SELECTED, INK, () -> show(PROFILES)),
+        summary.addView(button("Choose profile", SELECTED, INK, () -> show(PROFILES)),
             new LinearLayout.LayoutParams(-1, dp(48)));
         body.addView(summary);
 
@@ -215,18 +236,254 @@ public final class MainActivity extends Activity {
     private LinearLayout buildProfiles() {
         LinearLayout body = body();
         body.addView(text("Profiles", 28, INK, true));
-        LinearLayout form = card();
-        for (int i = 0; i < fields.length; i++) {
-            int type = i == 2 ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
-            fields[i] = addField(form, LABELS[i], value(i), type);
-        }
-        passwordField = addField(form, "SSH password", "",
-            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        form.addView(text("Password stays on this screen for the current session.", 13, MUTED, false));
-        form.addView(button("Save profile", GREEN, Color.WHITE, this::saveProfile),
+        body.addView(text("Tap a profile to select it. Changes apply to your next connection.", 14, MUTED, false));
+        body.addView(button("Add profile", GREEN, Color.WHITE, () -> editProfile(null)),
             new LinearLayout.LayoutParams(-1, dp(50)));
-        body.addView(form);
+        LinearLayout files = new LinearLayout(this);
+        files.addView(button("Import .sdns", SELECTED, INK, this::importConfig),
+            new LinearLayout.LayoutParams(0, dp(48), 1));
+        files.addView(button("Export .sdns", SELECTED, INK, this::chooseExport),
+            new LinearLayout.LayoutParams(0, dp(48), 1));
+        body.addView(files);
+        profileRows = column();
+        body.addView(profileRows);
+        renderProfiles();
         return body;
+    }
+
+    private void renderProfiles() {
+        profileRows.removeAllViews();
+        if (profileBook.profiles().isEmpty()) {
+            TextView empty = text("No profiles yet. Add one or import an .sdns file.", 16, MUTED, false);
+            empty.setPadding(0, dp(24), 0, dp(24));
+            profileRows.addView(empty);
+        }
+        for (SavedProfile saved : profileBook.profiles()) {
+            boolean selected = saved.id().equals(profileBook.selectedId());
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(4), dp(12), dp(8), dp(12));
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(selected ? SELECTED : Color.WHITE);
+            background.setCornerRadius(dp(16));
+            background.setStroke(dp(1), SELECTED);
+            row.setBackground(background);
+            Runnable select = () -> {
+                if (saved.id().equals(profileBook.selectedId())) return;
+                if (persist(profileBook.select(saved.id()))) {
+                    renderProfiles();
+                    updateProfile();
+                }
+            };
+            row.setOnClickListener(view -> select.run());
+            RadioButton radio = new RadioButton(this);
+            radio.setChecked(selected);
+            radio.setButtonTintList(ColorStateList.valueOf(GREEN));
+            radio.setContentDescription("Select " + saved.name());
+            radio.setOnClickListener(view -> select.run());
+            row.addView(radio, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout details = column();
+            details.addView(text(saved.name(), 20, INK, true));
+            details.addView(text(saved.host() + ":" + saved.port(), 14, MUTED, false));
+            row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+            ImageButton edit = new ImageButton(this);
+            edit.setImageResource(R.drawable.ic_edit);
+            edit.setContentDescription("Edit " + saved.name());
+            edit.setBackgroundColor(Color.TRANSPARENT);
+            edit.setOnClickListener(view -> editProfile(saved));
+            row.addView(edit, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+            layout.setMargins(0, dp(12), 0, 0);
+            profileRows.addView(row, layout);
+        }
+    }
+
+    private void editProfile(SavedProfile saved) {
+        if (saved == null && profileBook.profiles().size() >= ProfileBook.MAX_PROFILES) {
+            toast("You can save up to 100 profiles.");
+            return;
+        }
+        LinearLayout form = body();
+        String[] labels = {"Profile name", "SSH host", "SSH port", "SSH username", "SSH password",
+            "DNS resolver", "SlowDNS NS", "SlowDNS public key"};
+        String[] values = saved == null ? new String[] {"", "", "22", "", "", "", "", ""}
+            : new String[] {saved.name(), saved.host(), Integer.toString(saved.port()), saved.user(),
+                saved.password(), saved.resolver(), saved.ns(), saved.publicKey()};
+        EditText[] inputs = new EditText[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            int type = i == 2 ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
+            if (i == 4) type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            inputs[i] = addField(form, labels[i], values[i], type);
+        }
+        form.addView(text("Password is saved encrypted on this device.", 13, MUTED, false));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(form);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+            .setTitle(saved == null ? "Add profile" : "Edit profile").setView(scroll)
+            .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
+        if (saved != null) form.addView(button("Delete profile", SELECTED, INK, () ->
+            new android.app.AlertDialog.Builder(this).setTitle("Delete " + saved.name() + "?")
+                .setMessage("This removes the saved profile from this device.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (ignored, which) -> {
+                    if (persist(profileBook.remove(saved.id()))) {
+                        dialog.dismiss();
+                        renderProfiles();
+                        updateProfile();
+                    }
+                }).show()), new LinearLayout.LayoutParams(-1, dp(48)));
+        dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(view -> {
+                for (int index : new int[] {0, 1}) {
+                    if (inputs[index].getText().toString().trim().isEmpty()) {
+                        inputs[index].setError("Required");
+                        return;
+                    }
+                }
+                int port;
+                try {
+                    port = Integer.parseInt(inputs[2].getText().toString().trim());
+                    if (port < 1 || port > 65535) throw new NumberFormatException();
+                } catch (NumberFormatException invalid) {
+                    inputs[2].setError("Enter a port from 1 to 65535");
+                    return;
+                }
+                try {
+                    SavedProfile updated = new SavedProfile(saved == null ? UUID.randomUUID().toString() : saved.id(),
+                        inputs[0].getText().toString(), inputs[1].getText().toString(), port,
+                        inputs[3].getText().toString(), inputs[4].getText().toString(),
+                        inputs[5].getText().toString(), inputs[6].getText().toString(), inputs[7].getText().toString());
+                    if (persist(profileBook.save(updated))) {
+                        dialog.dismiss();
+                        renderProfiles();
+                        updateProfile();
+                        addEvent("Profile saved");
+                    }
+                } catch (IllegalArgumentException invalid) { toast("Check field lengths and remove line breaks."); }
+            }));
+        dialog.show();
+    }
+
+    private boolean persist(ProfileBook updated) {
+        try {
+            profileStore.save(updated);
+            profileBook = updated;
+            return true;
+        } catch (java.io.IOException | java.security.GeneralSecurityException failure) {
+            toast("Could not save profiles. Please try again.");
+            return false;
+        }
+    }
+
+    private void toast(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void importConfig() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_CONFIG);
+        } catch (android.content.ActivityNotFoundException missing) { toast("No file picker is available."); }
+    }
+
+    private void chooseExport() {
+        if (profileBook.profiles().isEmpty()) { toast("Add a profile before exporting."); return; }
+        LinearLayout form = body();
+        android.widget.RadioGroup choices = new android.widget.RadioGroup(this);
+        RadioButton selected = new RadioButton(this);
+        selected.setId(View.generateViewId());
+        selected.setText("Selected profile");
+        RadioButton all = new RadioButton(this);
+        all.setId(View.generateViewId());
+        all.setText("All saved profiles");
+        choices.addView(selected);
+        choices.addView(all);
+        choices.check(selected.getId());
+        form.addView(choices);
+        CheckBox passwords = new CheckBox(this);
+        passwords.setText("Include saved passwords");
+        form.addView(passwords);
+        form.addView(text("Export files are readable. Passwords are excluded unless you include them.", 13, MUTED, false));
+        new android.app.AlertDialog.Builder(this).setTitle("Export .sdns configuration").setView(form)
+            .setNegativeButton("Cancel", null).setPositiveButton("Choose location", (dialog, which) -> {
+                exportIds = new ArrayList<>();
+                boolean exportAll = choices.getCheckedRadioButtonId() == all.getId();
+                for (SavedProfile saved : profileBook.profiles()) {
+                    if (exportAll || saved.id().equals(profileBook.selectedId())) exportIds.add(saved.id());
+                }
+                exportPasswords = passwords.isChecked();
+                String base = exportAll ? "slowdns-connect-profiles" : profileBook.selected().name();
+                base = base.replaceAll("[^A-Za-z0-9._-]", "_");
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType(ProfileCodec.MIME_TYPE)
+                        .putExtra(Intent.EXTRA_TITLE, base + ProfileCodec.EXTENSION), EXPORT_CONFIG);
+                } catch (android.content.ActivityNotFoundException missing) {
+                    exportIds = null;
+                    toast("No file picker is available.");
+                }
+            }).show();
+    }
+
+    private void readImport(android.net.Uri uri) {
+        ProfileFileTasks tasks = fileTasks;
+        android.content.ContentResolver resolver = getApplicationContext().getContentResolver();
+        toast("Importing profiles…");
+        tasks.execute(() -> {
+            try (java.io.InputStream input = resolver.openInputStream(uri)) {
+                if (input == null) throw new java.io.IOException("Cannot open configuration");
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (bytes.size() + count > ProfileCodec.MAX_BYTES) throw new java.io.IOException("Configuration too large");
+                    bytes.write(buffer, 0, count);
+                }
+                ProfileBook imported = ProfileCodec.decode(bytes.toByteArray());
+                tasks.deliver(activity -> activity.applyImport(imported));
+            } catch (java.io.IOException | SecurityException failure) {
+                tasks.deliver(activity -> activity.toast("Could not import. Choose a valid .sdns file up to 1 MiB."));
+            }
+        });
+    }
+
+    private void applyImport(ProfileBook imported) {
+        if (imported.profiles().isEmpty()) { toast("This configuration contains no profiles."); return; }
+        try {
+            if (persist(profileBook.appendImported(imported))) {
+                renderProfiles();
+                updateProfile();
+                toast("Imported " + imported.profiles().size() + " profile(s)");
+            }
+        } catch (IllegalArgumentException tooMany) { toast("Import would exceed the limit of 100 profiles."); }
+    }
+
+    private void writeExport(android.net.Uri uri) {
+        ArrayList<String> ids = exportIds;
+        exportIds = null;
+        if (ids == null) { toast("Please choose Export again."); return; }
+        List<SavedProfile> chosen = new ArrayList<>();
+        for (String id : ids) {
+            SavedProfile saved = profileBook.find(id);
+            if (saved != null) chosen.add(saved);
+        }
+        if (chosen.isEmpty()) { toast("The selected profiles are no longer available."); return; }
+        String selection = ids.contains(profileBook.selectedId()) ? profileBook.selectedId() : chosen.get(0).id();
+        byte[] encoded;
+        try { encoded = ProfileCodec.encode(new ProfileBook(chosen, selection), exportPasswords); }
+        catch (java.io.IOException failure) { toast("Could not prepare configuration export."); return; }
+        ProfileFileTasks tasks = fileTasks;
+        android.content.ContentResolver resolver = getApplicationContext().getContentResolver();
+        tasks.execute(() -> {
+            try (java.io.OutputStream output = resolver.openOutputStream(uri, "wt")) {
+                if (output == null) throw new java.io.IOException("Cannot write configuration");
+                output.write(encoded);
+                output.flush();
+            } catch (java.io.IOException | SecurityException failure) {
+                tasks.deliver(activity -> activity.toast("Export failed. Please try again."));
+                return;
+            }
+            tasks.deliver(activity -> activity.toast("Configuration exported"));
+        });
     }
 
     private LinearLayout buildLog() {
@@ -256,62 +513,36 @@ public final class MainActivity extends Activity {
         return input;
     }
 
-    private String value(int index) {
-        return profile.getString(KEYS[index], DEFAULTS[index]);
-    }
-
-    private void saveProfile() {
-        for (int i = 0; i < 2; i++) {
-            if (fields[i].getText().toString().trim().isEmpty()) {
-                fields[i].setError("Required");
-                fields[i].requestFocus();
-                return;
-            }
-        }
-        String port = fields[2].getText().toString().trim();
-        try {
-            int number = Integer.parseInt(port);
-            if (number < 1 || number > 65535) throw new NumberFormatException();
-        } catch (NumberFormatException invalid) {
-            fields[2].setError("Enter a port from 1 to 65535");
-            fields[2].requestFocus();
-            return;
-        }
-        SharedPreferences.Editor editor = profile.edit();
-        for (int i = 0; i < fields.length; i++) {
-            editor.putString(KEYS[i], fields[i].getText().toString().trim());
-        }
-        editor.apply();
-        updateProfile();
-        addEvent("Profile saved");
-        show(HOME);
-    }
-
     private void toggleConnection() {
         if (SlowVpnService.active()) {
             startService(new Intent(this, SlowVpnService.class).setAction(SlowVpnService.STOP));
             return;
         }
         if (pendingConsent != null) return;
-        String host = value(1);
-        int port = Integer.parseInt(value(2));
-        String resolver = value(3);
+        SavedProfile selected = profileBook.selected();
+        if (selected == null) {
+            show(PROFILES);
+            toast("Add or import a profile first.");
+            return;
+        }
+        String host = selected.host();
+        int port = selected.port();
+        String resolver = selected.resolver();
         if (resolver.contains(":") && !resolver.startsWith("[")) resolver = "[" + resolver + "]";
         if (!resolver.contains(":") || resolver.endsWith("]")) resolver += ":53";
-        String ns = value(4);
-        String key = value(5);
-        String user = value(6);
-        String password = passwordField.getText().toString();
-        if (value(3).isEmpty() || ns.isEmpty() || user.isEmpty() || password.isEmpty()
+        String ns = selected.ns();
+        String key = selected.publicKey();
+        String user = selected.user();
+        String password = selected.password();
+        if (selected.resolver().isEmpty() || ns.isEmpty() || user.isEmpty() || password.isEmpty()
             || !key.matches("[0-9a-fA-F]{64}")) {
-            addEvent("Save the resolver, NS, full SlowDNS public key and SSH username. Enter the SSH password.");
             show(PROFILES);
-            android.widget.Toast.makeText(this, "Complete the profile fields and enter the password.",
-                android.widget.Toast.LENGTH_LONG).show();
+            toast("Complete the selected profile's connection fields.");
+            editProfile(selected);
             return;
         }
 
-        pendingConsent = new SlowVpnService.Options(value(0), host, port, resolver, ns, key,
+        pendingConsent = new SlowVpnService.Options(selected.name(), host, port, resolver, ns, key,
             user, password);
         Intent consent = VpnService.prepare(this);
         if (consent == null) startVpn();
@@ -320,12 +551,19 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == IMPORT_CONFIG || request == EXPORT_CONFIG) {
+            if (result == RESULT_OK && data != null && data.getData() != null) {
+                if (request == IMPORT_CONFIG) readImport(data.getData());
+                else writeExport(data.getData());
+            } else if (request == EXPORT_CONFIG) exportIds = null;
+            return;
+        }
         if (request != VPN_CONSENT) return;
         if (result == RESULT_OK && pendingConsent != null) {
             startVpn();
         } else {
             pendingConsent = null;
-            addEvent(result == RESULT_OK ? "VPN permission granted. Re-enter the password and tap Connect."
+            addEvent(result == RESULT_OK ? "VPN permission granted. Tap Connect to continue."
                 : "VPN permission was declined");
         }
     }
@@ -334,8 +572,8 @@ public final class MainActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 33
             && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED
-            && !profile.getBoolean("notification_requested", false)) {
-            profile.edit().putBoolean("notification_requested", true).apply();
+            && !uiPreferences.getBoolean("notification_requested", false)) {
+            uiPreferences.edit().putBoolean("notification_requested", true).apply();
             requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS},
                 NOTIFICATION_CONSENT);
             return;
@@ -374,7 +612,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        monitor.post(refresh);
+        if (connectionStatus != null) monitor.post(refresh);
     }
 
     @Override protected void onStop() {
@@ -383,8 +621,9 @@ public final class MainActivity extends Activity {
     }
 
     private void updateProfile() {
-        homeProfile.setText(value(0));
-        homeEndpoint.setText(value(1) + ":" + value(2));
+        SavedProfile selected = profileBook.selected();
+        homeProfile.setText(selected == null ? "No profile selected" : selected.name());
+        homeEndpoint.setText(selected == null ? "Add or import a profile in Profiles" : selected.host() + ":" + selected.port());
     }
 
     private void addEvent(String message) {
@@ -399,10 +638,19 @@ public final class MainActivity extends Activity {
             logEntries.addView(text("Connection events will appear here.", 15, MUTED, false));
         }
         for (String event : shownEvents) {
-            TextView line = text(event, 15, INK, false);
+            String concise = LogPresentation.concise(event);
+            if (concise == null) continue;
+            TextView line = text(concise, 15, INK, false);
             line.setPadding(0, dp(8), 0, dp(8));
             logEntries.addView(line);
         }
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() { return fileTasks; }
+
+    @Override protected void onDestroy() {
+        if (fileTasks != null) fileTasks.detach(this, !isChangingConfigurations());
+        super.onDestroy();
     }
 
     private void show(int destination) {

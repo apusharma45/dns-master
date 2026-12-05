@@ -1,4 +1,4 @@
-package com.slowdns.client;
+package com.slowdns.connect;
 
 import org.junit.Test;
 import com.jcraft.jsch.Logger;

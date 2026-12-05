@@ -1,51 +1,66 @@
-# SlowDNS for Android
+# SlowDNS Connect
 
-An SSH-first Android VPN client. Home shows the selected profile followed by the connection card with compact spacing. The gear at the top right opens connection settings. Profiles is on the left with one editable SG3 profile. The timestamped Log is on the right. From Home, swipe right for Profiles and left for Log, or tap the bottom tabs.
+Native Android VPN client using dnstt -> SSH -> authenticated local SOCKS5 -> HEV/Android VPN. The application ID and Java namespace are `com.slowdns.connect`; the launcher and notification name are **SlowDNS Connect**.
 
-## Build on GitHub without a local SDK
+Tabs remain **Profiles | Home | Log**, with Home opening by default. This package installs separately from the earlier `com.slowdns.client` app and cannot read that app's private data. First launch has no prefilled profiles.
 
-1. Commit the contents of this folder to the root of a GitHub repository. Include the hidden `.github/workflows/build-apk.yml` folder structure. If uploading in the GitHub website skips the hidden folder, use **Add file → Create new file** and paste the workflow at that exact path.
-2. On the repository's default branch, open **Actions → Build SlowDNS APK → Run workflow**.
-3. Open the successful run. Under **Artifacts**, download **SlowDNS-Android-ARM64-debug** and extract `app-debug.apk`.
+## Profiles
 
-The runner installs the SDK, Go and Gradle. Enter server credentials on your phone after installation.
+- **Add profile** opens an editor. Fields are ordered: profile name, SSH host, SSH port, SSH username, SSH password, DNS resolver, SlowDNS NS, and SlowDNS public key.
+- Saved profiles appear vertically, with a radio button on the left and an edit icon on the right. Tapping the row or radio selects that profile for the next connection. The edit icon only edits; saving an existing profile preserves the selected profile and list order. A newly added profile is selected automatically.
+- The editor also lets you delete a profile. Deleting the selected profile selects the first remaining profile. Deleting all profiles leaves the list empty.
+- Profiles, selection, and passwords are saved together in the app's private `profiles.enc` file using AES-256-GCM and an Android Keystore key. Passwords remain available after disconnecting, closing, or restarting the app. They are never written to the connection log. Damaged or inaccessible storage is reported without automatically replacing it.
+- Selecting or editing profiles does not restart an active VPN. Changes apply to the next connection. Connection settings remain separate from profiles.
 
-## Build on your computer
+## Import and export
 
-You need Android Studio with Android SDK Platform 35, JDK 17 for Gradle, Git, a Go toolchain meeting the dnstt checkout's requirements, and an ARM64 Android device running Android 10 or later. This project targets Android 14. Android Studio can obtain Gradle during project setup. It downloads JSch and the Android Gradle plugin during sync.
+The portable configuration extension is **`.sdns`**. Use **Import .sdns** and **Export .sdns** in Profiles; Android's system file picker handles local or supported cloud storage without broad storage permission.
 
-1. Extract the ZIP. On your computer, open Bash in the extracted `SlowDNS-Android-v1` folder. On Windows, use WSL Bash from the same project folder.
-2. Build the bundled DNS client:
+Exports can contain the selected profile or all profiles. Passwords are excluded by default; choose **Include saved passwords** to include them. Exported files are readable UTF-8 JSON, so a file containing passwords also contains those passwords in readable form. Device-local encrypted storage is separate from this portable format.
 
-   ```bash
-   git clone https://www.bamsoftware.com/git/dnstt.git ../dnstt
-   bash ./build-dnstt.sh ../dnstt
-   ```
+Imports validate the format, version, field types, ports, selected ID, and size before saving anything. They append copies with fresh IDs and preserve existing profiles and selection; importing into an empty list uses the imported selection. Files are limited to 1 MiB and the app supports up to 100 profiles. An invalid file cannot replace saved profiles. Global performance/connection settings are neither exported nor imported.
 
-3. On the same computer, open the [HEV Socks5 Tunnel releases](https://github.com/heiher/hev-socks5-tunnel/releases) page. Download the Android AAR from a tagged release with the `hev.htproxy.TProxyService` binding (2.18.0 or later). Save it as `app/libs/hev-socks5-tunnel.aar` inside the project. The AAR must include its Java binding and ARM64 native library.
-4. Open the extracted project in Android Studio and sync Gradle. Connect your Android phone by USB with USB debugging enabled and click **Run**, or build a debug APK from the **Build** menu. The default Gradle APK path is `app/build/outputs/apk/debug/app-debug.apk`.
+The format identifier is `slowdns-connect`, version `1`. The document contains `selectedProfileId` and a `profiles` array; each profile includes `id`, `name`, `host`, `port`, `username`, optional `password`, `resolver`, `ns`, and `publicKey`.
 
-## Configure and test on your Android phone
+## Connect and logs
 
-1. Open **Profiles** and check the prefilled SG3 endpoint, port, UDP DNS resolver and SlowDNS NS. The resolver field takes a DNS hostname or IP address and uses UDP port 53.
-2. Add your SSH username and password and the full SlowDNS public key. No SSH host key fingerprint is required.
-3. Save, then tap **Connect** and approve Android's VPN prompt. On Android 13 or later, allow notifications to see VPN status and Disconnect in the notification drawer. If previously denied, enable notifications in Android app settings. Read **Log** for DNS startup, SSH authentication, VPN events, and traffic totals every 30 seconds. The password stays in memory while the app screen or VPN session is active.
-4. After **VPN connected**, open a browser and load an HTTPS page. An end-to-end check requires a working provider account, a dnstt-compatible tunnel endpoint, and permission for SSH direct TCP forwarding, including TCP port 53 to the VPN DNS resolver.
-5. Test YouTube, Instagram, and several HTTPS pages using the same SG3 account and network as your other client. Then lock the screen for several minutes and switch between Wi-Fi and mobile data. Check the Log for traffic progress, connection failures, and reconnection. Tap Disconnect from Home or the ongoing notification.
+Create or import a profile, then tap **Connect** on Home and approve Android's VPN prompt. Allow notifications on Android 13 or later to see connection status and the notification's Disconnect action. The full 64-character hexadecimal SlowDNS public key and SSH account credentials are required. A separate SSH fingerprint field is not required.
 
-## Connection settings
+The visible Log shows important events: starting the connection, authentication success, the informational SSH SHA256 fingerprint, connected/disconnected state, errors, and retries. Low-level setup, greeting, key-exchange, and per-stage timing chatter is hidden by the display layer. The fingerprint is informational and does not change the existing automatic SSH host-key acceptance. Existing periodic traffic summaries remain available.
 
-Open the gear on Home to change SSH keep-alive, the screen-off wake lock, retry limit, and retry wait. Settings are saved separately from SG3 and apply on the next connection. Defaults are keep-alive on, wake lock on, five retries, and a fixed two-second retry wait. The retry limit accepts 0 for unlimited retries (otherwise 1–100); the wait accepts 1–60 seconds and never grows with successive failures. The retry count resets after a connection lasts at least 30 seconds. Authentication and other permanent errors still stop immediately.
+Home's gear opens the existing keep-alive, wake-lock, retry-limit, and fixed-wait settings. Defaults remain keep-alive on, wake lock on, five retries, and a fixed two-second wait. Zero means unlimited retries. Settings apply on the next connection; the retry count resets after a connection lasts at least 30 seconds. Permanent authentication errors stop immediately.
 
-Connection logs include each attempt, DNS resolver and NS, SSH endpoint, local DNS startup, SSH greeting, key exchange, authentication, and VPN setup timings. SSH diagnostics are filtered to known events; passwords, public-key values, usernames, and arbitrary server messages are not logged. Routine traffic summaries remain every 30 seconds, with server rejections and timeouts counted separately. A server rejection can mean a destination could not be reached or forwarding was denied; it does not identify the destination's exact error.
+## Locked connection implementation
 
-## v1 scope
+This UX release preserves the working transport, packet forwarding, DNS mapping, keep-alive/retry behavior, buffers, routing, and settings defaults. The package rename updates the app's own identifiers and VPN exclusion automatically through `getPackageName()`.
 
-- The VPN routes IPv4 and IPv6 TCP traffic through SSH. HEV answers system DNS locally at 198.18.0.2 with mapped addresses and forwards the hostname through SSH, so the SSH server resolves it. This avoids a separate DNS-over-TCP round trip for each query. Explicit DNS traffic to 1.1.1.1 and TCP queries to the VPN resolver still use DNS over TCP through SSH; fallback UDP DNS requests run concurrently with bounded workers.
-- SSH cannot relay arbitrary UDP without an additional server-side relay. Unsupported UDP, including QUIC, receives a local IPv4/IPv6 ICMP port-unreachable response to encourage TCP fallback. This does not add UDP support or guarantee fallback in every app. UDP-only apps may still fail. A datagram socket pair preserves packet boundaries between the VPN interface and HEV.
-- The VPN app's own traffic is excluded from the VPN so the outer DNS tunnel can reach the selected resolver without a routing loop. After the VPN is established, recoverable SSH reconnects keep its TUN interface open. Disconnect or terminal errors release it.
-- Optional SSH keepalives use a 30-second interval and four missed replies. Reconnect uses the configured fixed wait and retry limit, with retries woken by underlying network changes. When enabled, a partial CPU wake lock is held only during the VPN session to keep forwarding active with the screen off; this uses additional battery. The foreground notification provides status and Disconnect. Android or manufacturer power restrictions can still interrupt service. Android Always-on VPN and reconnect after process termination or reboot are disabled in this version because credentials are kept in memory. V2Ray is outside v1.
-- TCP downloads use bounded queues instead of blocking JSch pipes. A stalled consumer is reset individually when its 512 KiB queue or the shared 16 MiB budget is exhausted, so it cannot hold up unrelated SSH channels indefinitely. Queued data is preserved through normal EOF; overflow fails the affected flow rather than silently discarding successful traffic. This improves responsiveness under backpressure, but does not raise the provider or resolver's bandwidth limit. The packet bridge also avoids a separate poll before every readable packet and reuses poll structures.
-- SSH uses JSch's default key exchange settings and automatically accepts SSH host keys inside the dnstt tunnel. The SlowDNS public key authenticates the dnstt server; the SSH endpoint's identity is not independently verified. The existing SG3 profile screenshots establish fields but do not verify dnstt compatibility, SSH forwarding privileges, or algorithm compatibility for the server behind SlowDNS.
+GitHub builds pin the DNS engine to revision `0c5c52a57d899c05428c116898941761a2ed83c2` and Go `1.21.13`, recovered from the working v1.2.0 APK. The rebuilt ARM64 DNS binary must match that APK's SHA256 `52aedaa3b8b3e90e19167644325ddf997498d63d2fe95f451f79f0111772c2d2`. HEV remains `2.20.0` and JSch remains `2.28.4`.
 
-GitHub Actions runs JVM tests and builds the ARM64 APK, including checks for the native libraries. Tests cover packet checksums, fragments, malformed input, SOCKS authentication, parallel transfers and half-close through a real local SSH server, a stalled download alongside another SSH channel, bounded download memory, retry settings, and handshake-log filtering. Phone testing of 1.1.0 confirmed YouTube, notifications, and browsing work; current throughput, settings, layout, screen-off, and network-switch behavior still need a phone retest.
+The VPN carries IPv4/IPv6 TCP through SSH. HEV maps system DNS locally at 198.18.0.2 and sends hostnames through SSH for remote resolution. Explicit DNS traffic to 1.1.1.1 and TCP queries to the VPN resolver use DNS over TCP through SSH. Unsupported UDP, including QUIC, receives a local ICMP port-unreachable response to encourage TCP fallback. Arbitrary UDP requires an additional server-side relay and is not supported here.
+
+The app's outer traffic is excluded from the VPN to avoid a routing loop. Recoverable SSH reconnects retain the VPN interface. Bounded download queues isolate stalled consumers. SSH host keys are automatically accepted inside the public-key-authenticated dnstt tunnel; SSH endpoint identity is not independently verified. These behaviors are unchanged.
+
+Android Always-on VPN and recovery after process termination or reboot remain disabled. Saved passwords remove the need to retype credentials; they do not automatically connect after reboot. A wake lock can increase battery use, and Android/manufacturer restrictions can still stop background work.
+
+## Build on GitHub
+
+1. Push this repository including `.github/workflows/build-apk.yml`.
+2. Open **Actions -> Build SlowDNS Connect APK -> Run workflow**.
+3. Download **SlowDNS-Connect-Android-ARM64-debug** from the successful run and extract `app-debug.apk`.
+
+The workflow builds the pinned native engine, fetches the pinned HEV library, runs JVM tests, builds the APK, and verifies bundled native components.
+
+## Build locally
+
+Use Android Studio, SDK Platform 35, JDK 17, Gradle 8.9, Git, Go 1.21.13, and an ARM64 Android 10+ device. This project targets Android 14.
+
+1. Clone `https://www.bamsoftware.com/git/dnstt.git` and check out `0c5c52a57d899c05428c116898941761a2ed83c2`.
+2. Run `bash ./build-dnstt.sh ../dnstt` from Bash/WSL in this project.
+3. Download the Android AAR from [HEV 2.20.0](https://github.com/heiher/hev-socks5-tunnel/releases/tag/2.20.0) as `app/libs/hev-socks5-tunnel.aar`.
+4. Sync/build in Android Studio, or run `gradle :app:testDebugUnitTest :app:assembleDebug`.
+
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+## Validation
+
+JVM tests cover profile selection and editing, append-only imports, password-inclusive and password-free file round trips, invalid files, encryption/nonces/tampering, concise log presentation, and the existing transport regressions. A phone retest should verify row selection versus edit, password persistence after restart, `.sdns` import/export through the file picker, and connection with each selected profile.
