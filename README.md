@@ -2,7 +2,7 @@
 
 Native Android VPN client using dnstt -> SSH -> authenticated local SOCKS5 -> HEV/Android VPN. The application ID and Java namespace are `com.slowdns.connect`; the launcher and notification name are **SlowDNS Connect**.
 
-Tabs remain **Profiles | Home | Log**, with a simple horizontal slide between tabs. Home has a circular power/connect button and a green selected-profile card. This package installs separately from the earlier `com.slowdns.client` app and cannot read that app's private data. First launch has no prefilled profiles.
+Tabs remain **Profiles | Home | Log**, with a simple horizontal slide between tabs. Home has a circular power/connect button and a green selected-profile card. The power glyph is drawn inside the button itself so elevation changes cannot cover it; UI tests check visibility in normal, pressed, disabled, and restored states. This package installs separately from the earlier `com.slowdns.client` app and cannot read that app's private data. First launch has no prefilled profiles.
 
 ## Profiles
 

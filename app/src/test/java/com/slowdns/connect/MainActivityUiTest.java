@@ -180,6 +180,38 @@ public class MainActivityUiTest {
         }
     }
 
+    @Test public void powerIconRemainsVisibleThroughPressedDisabledAndRestoredStates() {
+        try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+            MainActivity activity = controller.get();
+            layout(activity);
+            Button power = activity.findViewById(R.id.connect_button);
+            assertTrue(power instanceof PowerButton);
+            assertNull(power.getStateListAnimator());
+            assertEquals(1, ((ViewGroup) power.getParent()).getChildCount());
+            for (int state = 0; state < 4; state++) {
+                power.setEnabled(state != 2);
+                power.setPressed(state == 1);
+                android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    power.getWidth(), power.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
+                power.draw(new android.graphics.Canvas(bitmap));
+                float density = activity.getResources().getDisplayMetrics().density;
+                int centerX = power.getWidth() / 2;
+                int centerY = power.getHeight() / 2;
+                int whitePixels = 0;
+                // Sample the glyph area, excluding the action label below it.
+                for (int y = centerY - Math.round(36 * density); y < centerY; y++) {
+                    for (int x = centerX - Math.round(20 * density); x < centerX + Math.round(20 * density); x++) {
+                        int pixel = bitmap.getPixel(x, y);
+                        if (android.graphics.Color.red(pixel) > 240 && android.graphics.Color.green(pixel) > 240
+                            && android.graphics.Color.blue(pixel) > 240 && android.graphics.Color.alpha(pixel) > 240) whitePixels++;
+                    }
+                }
+                bitmap.recycle();
+                assertTrue("Power icon missing in state " + state, whitePixels > 20);
+            }
+        }
+    }
+
     @Test public void deletionRequiresConfirmationAndDoesNotOpenTheEditor() throws Exception {
         SavedProfile saved = ProfileBookTest.profile("Remove me", "saved-password");
         new ProfileStore(context).save(ProfileBook.empty().save(saved));

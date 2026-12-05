@@ -208,7 +208,11 @@ public final class MainActivity extends Activity {
         haloBackground.setStroke(dp(1), Color.rgb(205, 225, 213));
         halo.setBackground(haloBackground);
         hero.addView(halo, new LinearLayout.LayoutParams(dp(208), dp(208)));
-        connectButton = button("Connect", GREEN, Color.WHITE, this::toggleConnection);
+        connectButton = new PowerButton(this);
+        connectButton.setText("Connect");
+        connectButton.setAllCaps(false);
+        connectButton.setTextColor(Color.WHITE);
+        connectButton.setOnClickListener(view -> toggleConnection());
         connectButton.setId(R.id.connect_button);
         connectButton.setBackgroundTintList(null);
         GradientDrawable circle = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
@@ -222,11 +226,6 @@ public final class MainActivity extends Activity {
         connectButton.setTypeface(null, android.graphics.Typeface.BOLD);
         android.widget.FrameLayout.LayoutParams powerLayout = new android.widget.FrameLayout.LayoutParams(dp(180), dp(180), Gravity.CENTER);
         halo.addView(connectButton, powerLayout);
-        android.widget.ImageView powerIcon = new android.widget.ImageView(this);
-        powerIcon.setImageResource(R.drawable.ic_power);
-        powerIcon.setTranslationY(-dp(16));
-        powerIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        halo.addView(powerIcon, new android.widget.FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
         connectionStatus = text("Disconnected", 25, INK, true);
         connectionStatus.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
