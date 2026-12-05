@@ -67,6 +67,17 @@ jobs:
             $4 == "lib/arm64-v8a/libhev-socks5-tunnel.so" { hev = 1 }
             END { exit !(dns && hev) }'
 
+      - name: Upload test reports and UI previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SlowDNS-Connect-test-results
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+            app/build/reports/ui/
+          if-no-files-found: warn
+
       - uses: actions/upload-artifact@v4
         with:
           name: SlowDNS-Connect-Android-ARM64-debug

@@ -46,7 +46,9 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_CONFIG = 45;
     private SlowVpnService.Options pendingConsent;
     private final Button[] tabs = new Button[TABS.length];
-    private final ScrollView[] pages = new ScrollView[TABS.length];
+    private final View[] pages = new View[TABS.length];
+    private android.widget.FrameLayout content;
+    private int transitionGeneration;
     private SharedPreferences uiPreferences;
     private ProfileStore profileStore;
     private ProfileBook profileBook;
@@ -60,6 +62,7 @@ public final class MainActivity extends Activity {
     private int page = HOME;
     private Button connectButton;
     private TextView connectionStatus;
+    private TextView connectionHint;
     private ImageButton settingsButton;
     private final android.os.Handler monitor = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refresh = new Runnable() {
@@ -119,15 +122,18 @@ public final class MainActivity extends Activity {
         header.addView(settingsButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(header);
 
-        android.widget.FrameLayout content = new android.widget.FrameLayout(this);
+        content = new android.widget.FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout[] bodies = {buildProfiles(), buildHome(), buildLog()};
         for (int i = 0; i < pages.length; i++) {
-            ScrollView scroll = new ScrollView(this);
-            scroll.setFillViewport(true);
-            scroll.addView(bodies[i]);
-            content.addView(scroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
-            pages[i] = scroll;
+            if (i == LOG) pages[i] = bodies[i];
+            else {
+                ScrollView scroll = new ScrollView(this);
+                scroll.setFillViewport(true);
+                scroll.addView(bodies[i]);
+                pages[i] = scroll;
+            }
+            content.addView(pages[i], new android.widget.FrameLayout.LayoutParams(-1, -1));
         }
 
         LinearLayout navigation = new LinearLayout(this);
@@ -156,30 +162,77 @@ public final class MainActivity extends Activity {
     private LinearLayout buildHome() {
         LinearLayout body = body();
         LinearLayout summary = card();
-        summary.addView(text("Selected profile", 14, MUTED, false));
-        homeProfile = text("", 21, INK, true);
-        homeEndpoint = text("", 15, MUTED, false);
-        summary.addView(homeProfile);
-        summary.addView(homeEndpoint);
-        summary.addView(button("Choose profile", SELECTED, INK, () -> show(PROFILES)),
-            new LinearLayout.LayoutParams(-1, dp(48)));
+        GradientDrawable profileBackground = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[] {Color.rgb(14, 58, 48), Color.rgb(24, 105, 81)});
+        profileBackground.setCornerRadius(dp(22));
+        profileBackground.setStroke(dp(1), Color.rgb(39, 119, 94));
+        summary.setBackground(profileBackground);
+        summary.setElevation(dp(3));
+        summary.setPadding(dp(20), dp(18), dp(16), dp(20));
+        TextView caption = text("SELECTED PROFILE", 11, Color.rgb(181, 216, 200), true);
+        caption.setLetterSpacing(0.12f);
+        summary.addView(caption);
+        LinearLayout details = new LinearLayout(this);
+        details.setGravity(Gravity.CENTER_VERTICAL);
+        details.setPadding(0, dp(14), 0, 0);
+        android.widget.ImageView server = new android.widget.ImageView(this);
+        server.setImageResource(R.drawable.ic_server);
+        server.setPadding(dp(10), dp(10), dp(10), dp(10));
+        GradientDrawable avatar = new GradientDrawable();
+        avatar.setColor(Color.argb(25, 255, 255, 255));
+        avatar.setCornerRadius(dp(14));
+        server.setBackground(avatar);
+        details.addView(server, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout names = column();
+        names.setPadding(dp(12), 0, dp(8), 0);
+        homeProfile = text("", 22, Color.WHITE, true);
+        homeEndpoint = text("", 13, Color.rgb(197, 225, 210), false);
+        names.addView(homeProfile);
+        names.addView(homeEndpoint);
+        details.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+        android.widget.ImageView arrow = new android.widget.ImageView(this);
+        arrow.setImageResource(R.drawable.ic_chevron);
+        details.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        summary.addView(details);
+        summary.setContentDescription("Choose connection profile");
+        summary.setOnClickListener(view -> show(PROFILES));
         body.addView(summary);
 
-        LinearLayout hero = card();
+        LinearLayout hero = column();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
-        connectionStatus = text("Disconnected", 28, INK, true);
-        connectionStatus.setGravity(Gravity.CENTER);
-        hero.addView(connectionStatus);
-        TextView subtitle = text("SlowDNS over SSH", 15, MUTED, false);
-        subtitle.setGravity(Gravity.CENTER);
-        hero.addView(subtitle);
+        hero.setPadding(0, dp(32), 0, dp(12));
+        android.widget.FrameLayout halo = new android.widget.FrameLayout(this);
+        GradientDrawable haloBackground = new GradientDrawable();
+        haloBackground.setShape(GradientDrawable.OVAL);
+        haloBackground.setColor(Color.rgb(229, 240, 233));
+        haloBackground.setStroke(dp(1), Color.rgb(205, 225, 213));
+        halo.setBackground(haloBackground);
+        hero.addView(halo, new LinearLayout.LayoutParams(dp(208), dp(208)));
         connectButton = button("Connect", GREEN, Color.WHITE, this::toggleConnection);
-        LinearLayout.LayoutParams connectLayout = new LinearLayout.LayoutParams(-1, dp(58));
-        connectLayout.setMargins(0, dp(24), 0, dp(12));
-        hero.addView(connectButton, connectLayout);
-        LinearLayout.LayoutParams heroLayout = new LinearLayout.LayoutParams(-1, -2);
-        heroLayout.setMargins(0, dp(16), 0, 0);
-        body.addView(hero, heroLayout);
+        connectButton.setId(R.id.connect_button);
+        connectButton.setBackgroundTintList(null);
+        GradientDrawable circle = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[] {Color.rgb(28, 122, 94), Color.rgb(12, 77, 60)});
+        circle.setShape(GradientDrawable.OVAL);
+        connectButton.setBackground(new android.graphics.drawable.RippleDrawable(
+            ColorStateList.valueOf(Color.argb(45, 255, 255, 255)), circle, null));
+        connectButton.setElevation(dp(6));
+        connectButton.setPadding(0, 0, 0, 0);
+        connectButton.setTextSize(16);
+        connectButton.setTypeface(null, android.graphics.Typeface.BOLD);
+        connectButton.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_power, 0, 0);
+        connectButton.setCompoundDrawablePadding(dp(12));
+        android.widget.FrameLayout.LayoutParams powerLayout = new android.widget.FrameLayout.LayoutParams(dp(180), dp(180), Gravity.CENTER);
+        halo.addView(connectButton, powerLayout);
+        connectionStatus = text("Disconnected", 25, INK, true);
+        connectionStatus.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
+        statusLayout.setMargins(0, dp(24), 0, dp(6));
+        hero.addView(connectionStatus, statusLayout);
+        connectionHint = text("Tap to connect securely", 14, MUTED, false);
+        connectionHint.setGravity(Gravity.CENTER);
+        hero.addView(connectionHint);
+        body.addView(hero, new LinearLayout.LayoutParams(-1, -2));
         return body;
     }
 
@@ -286,6 +339,12 @@ public final class MainActivity extends Activity {
             details.addView(text(saved.name(), 20, INK, true));
             details.addView(text(saved.host() + ":" + saved.port(), 14, MUTED, false));
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+            ImageButton delete = new ImageButton(this);
+            delete.setImageResource(R.drawable.ic_delete);
+            delete.setContentDescription("Delete " + saved.name());
+            delete.setBackgroundColor(Color.TRANSPARENT);
+            delete.setOnClickListener(view -> deleteProfile(saved));
+            row.addView(delete, new LinearLayout.LayoutParams(dp(48), dp(48)));
             ImageButton edit = new ImageButton(this);
             edit.setImageResource(R.drawable.ic_edit);
             edit.setContentDescription("Edit " + saved.name());
@@ -296,6 +355,17 @@ public final class MainActivity extends Activity {
             layout.setMargins(0, dp(12), 0, 0);
             profileRows.addView(row, layout);
         }
+    }
+
+    private void deleteProfile(SavedProfile saved) {
+        new android.app.AlertDialog.Builder(this).setTitle("Delete " + saved.name() + "?")
+            .setMessage("This removes the saved profile from this device.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Delete", (ignored, which) -> {
+                if (persist(profileBook.remove(saved.id()))) {
+                    renderProfiles();
+                    updateProfile();
+                }
+            }).show();
     }
 
     private void editProfile(SavedProfile saved) {
@@ -312,25 +382,14 @@ public final class MainActivity extends Activity {
         EditText[] inputs = new EditText[labels.length];
         for (int i = 0; i < labels.length; i++) {
             int type = i == 2 ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT;
-            if (i == 4) type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
-            inputs[i] = addField(form, labels[i], values[i], type);
+            inputs[i] = i == 4 ? addPasswordField(form, values[i]) : addField(form, labels[i], values[i], type);
         }
-        form.addView(text("Password is saved encrypted on this device.", 13, MUTED, false));
+        form.addView(text("Password is saved on this device without encryption.", 13, MUTED, false));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(form);
         android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
             .setTitle(saved == null ? "Add profile" : "Edit profile").setView(scroll)
             .setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
-        if (saved != null) form.addView(button("Delete profile", SELECTED, INK, () ->
-            new android.app.AlertDialog.Builder(this).setTitle("Delete " + saved.name() + "?")
-                .setMessage("This removes the saved profile from this device.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (ignored, which) -> {
-                    if (persist(profileBook.remove(saved.id()))) {
-                        dialog.dismiss();
-                        renderProfiles();
-                        updateProfile();
-                    }
-                }).show()), new LinearLayout.LayoutParams(-1, dp(48)));
         dialog.setOnShowListener(ignored -> dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
             .setOnClickListener(view -> {
                 for (int index : new int[] {0, 1}) {
@@ -489,13 +548,67 @@ public final class MainActivity extends Activity {
     private LinearLayout buildLog() {
         LinearLayout body = body();
         body.addView(text("Connection log", 28, INK, true));
-        body.addView(button("Clear log", SELECTED, INK, () -> {
+        LinearLayout actions = new LinearLayout(this);
+        Button clear = button("Clear", SELECTED, INK, () -> {
             SlowVpnService.clearLog();
             updateLog();
-        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        });
+        clear.setId(R.id.log_clear);
+        Button copy = button("Copy", SELECTED, INK, this::copyLog);
+        copy.setId(R.id.log_copy);
+        for (Button action : new Button[] {clear, copy}) {
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(0, dp(48), 1);
+            layout.setMargins(dp(3), 0, dp(3), dp(8));
+            actions.addView(action, layout);
+        }
+        body.addView(actions);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setId(R.id.log_scroll);
         logEntries = card();
-        body.addView(logEntries);
+        scroll.addView(logEntries);
+        body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         return body;
+    }
+
+    private void copyLog() {
+        StringBuilder visible = new StringBuilder();
+        for (String event : SlowVpnService.logSnapshot()) {
+            String line = LogPresentation.concise(event);
+            if (line == null) continue;
+            if (visible.length() > 0) visible.append('\n');
+            visible.append(line);
+        }
+        if (visible.length() == 0) { toast("No log entries to copy."); return; }
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+            android.content.ClipData.newPlainText("SlowDNS Connect log", visible.toString()));
+        toast("Log copied");
+    }
+
+    private EditText addPasswordField(LinearLayout form, String value) {
+        EditText input = addField(form, "SSH password", value,
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setTypeface(android.graphics.Typeface.DEFAULT);
+        form.removeView(input);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(input, new LinearLayout.LayoutParams(0, dp(48), 1));
+        ImageButton eye = new ImageButton(this);
+        eye.setId(R.id.password_toggle);
+        eye.setImageResource(R.drawable.ic_visibility);
+        eye.setContentDescription("Show password");
+        eye.setBackgroundColor(Color.TRANSPARENT);
+        eye.setOnClickListener(view -> {
+            int start = input.getSelectionStart();
+            int end = input.getSelectionEnd();
+            boolean show = input.getTransformationMethod() != null;
+            input.setTransformationMethod(show ? null : android.text.method.PasswordTransformationMethod.getInstance());
+            eye.setImageResource(show ? R.drawable.ic_visibility_off : R.drawable.ic_visibility);
+            eye.setContentDescription(show ? "Hide password" : "Show password");
+            if (start >= 0 && end >= 0) input.setSelection(start, end);
+        });
+        row.addView(eye, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        form.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return input;
     }
 
     private EditText addField(LinearLayout form, String label, String value, int type) {
@@ -607,6 +720,9 @@ public final class MainActivity extends Activity {
         String action = SlowVpnService.active() ? (status.equals("Connected") ? "Disconnect" : "Cancel") : "Connect";
         if (!android.text.TextUtils.equals(connectButton.getText(), action)) connectButton.setText(action);
         connectButton.setEnabled(!SlowVpnService.stopping());
+        connectButton.setAlpha(SlowVpnService.stopping() ? 0.55f : 1f);
+        connectButton.setContentDescription(action + " VPN");
+        connectionHint.setText(SlowVpnService.active() ? "Tap to " + action.toLowerCase(java.util.Locale.ROOT) : "Tap to connect securely");
         if (page == LOG && !shownEvents.equals(SlowVpnService.logSnapshot())) updateLog();
     }
 
@@ -644,6 +760,9 @@ public final class MainActivity extends Activity {
             line.setPadding(0, dp(8), 0, dp(8));
             logEntries.addView(line);
         }
+        if (logEntries.getChildCount() == 0) {
+            logEntries.addView(text("Connection events will appear here.", 15, MUTED, false));
+        }
     }
 
     @Override public Object onRetainNonConfigurationInstance() { return fileTasks; }
@@ -659,15 +778,36 @@ public final class MainActivity extends Activity {
             getSystemService(InputMethodManager.class).hideSoftInputFromWindow(focus.getWindowToken(), 0);
             focus.clearFocus();
         }
+        int previous = page;
+        int generation = ++transitionGeneration;
+        for (View panel : pages) {
+            panel.animate().cancel();
+            panel.setTranslationX(0);
+            panel.setVisibility(View.GONE);
+        }
         page = destination;
         settingsButton.setVisibility(page == HOME ? View.VISIBLE : View.INVISIBLE);
         for (int i = 0; i < pages.length; i++) {
             boolean selected = i == page;
-            pages[i].setVisibility(selected ? View.VISIBLE : View.GONE);
             tabs[i].setSelected(selected);
             tabs[i].setBackgroundTintList(ColorStateList.valueOf(selected ? SELECTED : SURFACE));
         }
         if (page == LOG) updateLog();
+        View incoming = pages[destination];
+        incoming.setVisibility(View.VISIBLE);
+        int width = content.getWidth();
+        if (previous == destination || width == 0 || !android.animation.ValueAnimator.areAnimatorsEnabled()) return;
+        int direction = destination > previous ? 1 : -1;
+        View outgoing = pages[previous];
+        outgoing.setVisibility(View.VISIBLE);
+        incoming.setTranslationX(direction * width);
+        android.view.animation.Interpolator easing = new android.view.animation.DecelerateInterpolator();
+        outgoing.animate().translationX(-direction * width).setInterpolator(easing).setDuration(200).start();
+        incoming.animate().translationX(0).setInterpolator(easing).setDuration(200).withEndAction(() -> {
+            if (generation != transitionGeneration) return;
+            outgoing.setVisibility(View.GONE);
+            outgoing.setTranslationX(0);
+        }).start();
     }
 
     @Override

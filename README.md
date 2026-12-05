@@ -2,21 +2,22 @@
 
 Native Android VPN client using dnstt -> SSH -> authenticated local SOCKS5 -> HEV/Android VPN. The application ID and Java namespace are `com.slowdns.connect`; the launcher and notification name are **SlowDNS Connect**.
 
-Tabs remain **Profiles | Home | Log**, with Home opening by default. This package installs separately from the earlier `com.slowdns.client` app and cannot read that app's private data. First launch has no prefilled profiles.
+Tabs remain **Profiles | Home | Log**, with a simple horizontal slide between tabs. Home has a circular power/connect button and a green selected-profile card. This package installs separately from the earlier `com.slowdns.client` app and cannot read that app's private data. First launch has no prefilled profiles.
 
 ## Profiles
 
 - **Add profile** opens an editor. Fields are ordered: profile name, SSH host, SSH port, SSH username, SSH password, DNS resolver, SlowDNS NS, and SlowDNS public key.
 - Saved profiles appear vertically, with a radio button on the left and an edit icon on the right. Tapping the row or radio selects that profile for the next connection. The edit icon only edits; saving an existing profile preserves the selected profile and list order. A newly added profile is selected automatically.
-- The editor also lets you delete a profile. Deleting the selected profile selects the first remaining profile. Deleting all profiles leaves the list empty.
-- Profiles, selection, and passwords are saved together in the app's private `profiles.enc` file using AES-256-GCM and an Android Keystore key. Passwords remain available after disconnecting, closing, or restarting the app. They are never written to the connection log. Damaged or inaccessible storage is reported without automatically replacing it.
+- Each row has a Delete icon immediately left of Edit. Deletion asks for confirmation; the editor contains no Delete action. Deleting the selected profile selects the first remaining profile. Deleting all profiles leaves the list empty.
+- Profiles, selection, and passwords are saved as plain UTF-8 JSON in the app-private `profiles.json` file. Passwords are not encrypted, as requested. The eye beside the password shows/hides the exact saved value without changing it. Passwords remain available after disconnecting, closing, or restarting the app and are never written to the log.
+- Existing v1.3.0 encrypted profiles are decoded once with the existing device key, written to plain storage, verified, and then removed from the old encrypted file. New saves never encrypt passwords or generate encryption keys. Damaged or inaccessible storage is reported without automatically replacing it.
 - Selecting or editing profiles does not restart an active VPN. Changes apply to the next connection. Connection settings remain separate from profiles.
 
 ## Import and export
 
 The portable configuration extension is **`.sdns`**. Use **Import .sdns** and **Export .sdns** in Profiles; Android's system file picker handles local or supported cloud storage without broad storage permission.
 
-Exports can contain the selected profile or all profiles. Passwords are excluded by default; choose **Include saved passwords** to include them. Exported files are readable UTF-8 JSON, so a file containing passwords also contains those passwords in readable form. Device-local encrypted storage is separate from this portable format.
+Exports can contain the selected profile or all profiles. Passwords are excluded by default; choose **Include saved passwords** to include them. Exported files are readable UTF-8 JSON, so a file containing passwords also contains those passwords in readable form. Device-local storage is separate from this portable format.
 
 Imports validate the format, version, field types, ports, selected ID, and size before saving anything. They append copies with fresh IDs and preserve existing profiles and selection; importing into an empty list uses the imported selection. Files are limited to 1 MiB and the app supports up to 100 profiles. An invalid file cannot replace saved profiles. Global performance/connection settings are neither exported nor imported.
 
@@ -26,7 +27,7 @@ The format identifier is `slowdns-connect`, version `1`. The document contains `
 
 Create or import a profile, then tap **Connect** on Home and approve Android's VPN prompt. Allow notifications on Android 13 or later to see connection status and the notification's Disconnect action. The full 64-character hexadecimal SlowDNS public key and SSH account credentials are required. A separate SSH fingerprint field is not required.
 
-The visible Log shows important events: starting the connection, authentication success, the informational SSH SHA256 fingerprint, connected/disconnected state, errors, and retries. Low-level setup, greeting, key-exchange, and per-stage timing chatter is hidden by the display layer. The fingerprint is informational and does not change the existing automatic SSH host-key acceptance. Existing periodic traffic summaries remain available.
+The Log shows diagnostic milestones: starting, DNS client readiness, SSH server response, secure-channel setup, authentication method/success, the informational SSH SHA256 fingerprint, connected/disconnected state, errors, and retries. Protocol proposals, raw key-exchange chatter, and repeated setup details stay hidden. The fingerprint remains informational and does not change host-key acceptance. TCP flow counters, periodic traffic summaries, and unsupported-UDP debugging notices are hidden. Fixed **Clear** and **Copy** buttons stay above the scrolling entries; Copy uses exactly the visible log format.
 
 Home's gear opens the existing keep-alive, wake-lock, retry-limit, and fixed-wait settings. Defaults remain keep-alive on, wake lock on, five retries, and a fixed two-second wait. Zero means unlimited retries. Settings apply on the next connection; the retry count resets after a connection lasts at least 30 seconds. Permanent authentication errors stop immediately.
 
@@ -63,4 +64,4 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Validation
 
-JVM tests cover profile selection and editing, append-only imports, password-inclusive and password-free file round trips, invalid files, encryption/nonces/tampering, concise log presentation, and the existing transport regressions. A phone retest should verify row selection versus edit, password persistence after restart, `.sdns` import/export through the file picker, and connection with each selected profile.
+Tests cover profile selection and editing, append-only imports, password-inclusive and password-free file round trips, invalid files, decoding a fixed v1.3.0 encrypted fixture, and saved-password authentication against a real local SSH server. Android UI tests verify plain storage/reload, the eye control, Delete/Edit placement, circular button dimensions, tab navigation, fixed Clear/Copy controls, and clipboard contents. The workflow uploads test reports and rendered Home/Profiles/Log previews. The existing transport regressions remain unchanged. Live account authentication still needs a phone retest; storage encryption was not passed to SSH as ciphertext in v1.3.0.
