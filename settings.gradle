@@ -9,6 +9,16 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // This large test-only artifact is rate-limited on Central's primary endpoint.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = 'RobolectricNativeMirror'
+                    url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                }
+            }
+            filter { includeModule('org.robolectric', 'nativeruntime-dist-compat') }
+        }
         mavenCentral()
     }
 }
