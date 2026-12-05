@@ -1,6 +1,13 @@
 plugins {
     id 'com.android.application'
 }
+def releaseSigning = [
+    path: System.getenv('ANDROID_KEYSTORE_PATH'),
+    storePassword: System.getenv('ANDROID_STORE_PASSWORD'),
+    alias: System.getenv('ANDROID_KEY_ALIAS'),
+    keyPassword: System.getenv('ANDROID_KEY_PASSWORD')
+]
+def hasReleaseSigning = releaseSigning.values().every { it != null && !it.isEmpty() }
 android {
     namespace 'com.slowdns.connect'
     compileSdk 35
@@ -9,12 +16,30 @@ android {
         minSdk 29
         targetSdk 34
         ndk { abiFilters 'arm64-v8a' }
-        versionCode 9
-        versionName '1.4.1'
+        versionCode 10
+        versionName '1.4.2'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+    signingConfigs {
+        release {
+            storeType 'PKCS12'
+            if (hasReleaseSigning) {
+                storeFile file(releaseSigning.path)
+                storePassword releaseSigning.storePassword
+                keyAlias releaseSigning.alias
+                keyPassword releaseSigning.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            shrinkResources false
+        }
     }
     testOptions {
         unitTests.includeAndroidResources = true
@@ -27,6 +52,17 @@ android {
                 '--add-opens=java.base/java.io=ALL-UNNAMED'
         }
     }
+}
+
+tasks.register('requireReleaseSigning') {
+    doLast {
+        if (!hasReleaseSigning) {
+            throw new GradleException('Permanent release signing credentials are required. See CONTRIBUTING.md.')
+        }
+    }
+}
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    dependsOn tasks.named('requireReleaseSigning')
 }
 
 android {

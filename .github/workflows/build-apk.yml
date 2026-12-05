@@ -2,9 +2,18 @@ name: Build SlowDNS Connect APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish a GitHub release
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -57,15 +66,71 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Test and build debug APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Restore permanent signing key
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SLOWDNS_SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib
+          os.umask(0o077)
+          encoded = os.environ.get('SIGNING_KEYSTORE_BASE64', '')
+          if not encoded:
+              raise SystemExit('Permanent signing key is missing from repository secrets')
+          path = pathlib.Path(os.environ['RUNNER_TEMP']) / 'slowdns-connect-signing.p12'
+          path.write_bytes(base64.b64decode(encoded, validate=True))
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write('ANDROID_KEYSTORE_PATH=' + str(path) + '\n')
+          PY
+
+      - name: Test and build signed release APK
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.SLOWDNS_SIGNING_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.SLOWDNS_SIGNING_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.SLOWDNS_SIGNING_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleRelease
 
       - name: Check bundled native components
         run: |
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | awk '
+          unzip -l app/build/outputs/apk/release/app-release.apk | awk '
             $4 == "lib/arm64-v8a/libdnstt_client.so" { dns = 1 }
             $4 == "lib/arm64-v8a/libhev-socks5-tunnel.so" { hev = 1 }
             END { exit !(dns && hev) }'
+
+      - name: Verify permanent signing certificate
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs \
+            app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/signing-report.txt"
+          python3 - <<'PY'
+          import os, pathlib, re
+          report = (pathlib.Path(os.environ['RUNNER_TEMP']) / 'signing-report.txt').read_text()
+          certificates = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)$', report, re.MULTILINE)
+          expected = pathlib.Path('.github/release-signing-cert.sha256').read_text().strip().lower()
+          if len(certificates) != 1 or certificates[0].lower() != expected:
+              raise SystemExit('APK signing identity does not match the permanent certificate')
+          print('Permanent APK signing identity verified')
+          PY
+
+      - name: Prepare release download
+        id: release
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, shutil
+          source = pathlib.Path('app/build.gradle').read_text()
+          version = re.search(r"versionName '([^']+)'", source).group(1)
+          if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+              raise SystemExit('Invalid release version')
+          tag = 'v' + version
+          if os.environ['GITHUB_REF'].startswith('refs/tags/') and os.environ['GITHUB_REF_NAME'] != tag:
+              raise SystemExit('Tag does not match the app version')
+          destination = pathlib.Path('dist')
+          destination.mkdir(exist_ok=True)
+          apk = destination / 'SlowDNS-Connect-arm64.apk'
+          shutil.copyfile('app/build/outputs/apk/release/app-release.apk', apk)
+          checksum = hashlib.sha256(apk.read_bytes()).hexdigest()
+          (destination / 'SHA256SUMS.txt').write_text(checksum + '  ' + apk.name + '\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('version=' + version + '\ntag=' + tag + '\n')
+          PY
 
       - name: Upload test reports and UI previews
         if: always()
@@ -80,6 +145,26 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SlowDNS-Connect-Android-ARM64-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SlowDNS-Connect-v${{ steps.release.outputs.version }}-ARM64
+          path: dist/
           if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            echo 'This release already exists. Increase the version before publishing.'
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            dist/SlowDNS-Connect-arm64.apk dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "SlowDNS Connect $RELEASE_VERSION" \
+            --notes-file .github/release-notes.md --latest
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/slowdns-connect-signing.p12"
