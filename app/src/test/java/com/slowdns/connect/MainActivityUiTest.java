@@ -126,6 +126,7 @@ public class MainActivityUiTest {
             assertNull(find(dialog.getWindow().getDecorView(), Button.class,
                 v -> "Delete profile".equals(v.getText().toString())));
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
             ProfileBook loaded = new ProfileStore(context).load();
             assertEquals(exact, loaded.find(second.id()).password());
             assertEquals(first.id(), loaded.selectedId());
@@ -191,6 +192,7 @@ public class MainActivityUiTest {
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             assertEquals(1, new ProfileStore(context).load().profiles().size());
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
             assertTrue(new ProfileStore(context).load().profiles().isEmpty());
         }
     }

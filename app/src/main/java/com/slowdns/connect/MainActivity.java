@@ -217,13 +217,16 @@ public final class MainActivity extends Activity {
         connectButton.setBackground(new android.graphics.drawable.RippleDrawable(
             ColorStateList.valueOf(Color.argb(45, 255, 255, 255)), circle, null));
         connectButton.setElevation(dp(6));
-        connectButton.setPadding(0, 0, 0, 0);
+        connectButton.setPadding(0, dp(48), 0, 0);
         connectButton.setTextSize(16);
         connectButton.setTypeface(null, android.graphics.Typeface.BOLD);
-        connectButton.setCompoundDrawablesWithIntrinsicBounds(0, R.drawable.ic_power, 0, 0);
-        connectButton.setCompoundDrawablePadding(dp(12));
         android.widget.FrameLayout.LayoutParams powerLayout = new android.widget.FrameLayout.LayoutParams(dp(180), dp(180), Gravity.CENTER);
         halo.addView(connectButton, powerLayout);
+        android.widget.ImageView powerIcon = new android.widget.ImageView(this);
+        powerIcon.setImageResource(R.drawable.ic_power);
+        powerIcon.setTranslationY(-dp(16));
+        powerIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        halo.addView(powerIcon, new android.widget.FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER));
         connectionStatus = text("Disconnected", 25, INK, true);
         connectionStatus.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
